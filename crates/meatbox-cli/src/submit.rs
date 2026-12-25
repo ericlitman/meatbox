@@ -1005,6 +1005,7 @@ impl Command {
                 }
                 let config = client.check_config(use_t3 && !full)?;
                 let mut route_ready = !use_t3;
+                let mut route_issue = Value::Null;
                 let permission = data["interaction"]["kind"] == "permission" && !full;
                 let online = if config.is_null() || full {
                     None
@@ -1040,6 +1041,7 @@ impl Command {
                             }),
                         )?;
                         route_ready = status["routeReady"] == true;
+                        route_issue = status["routeIssue"].clone();
                     }
                     Some(resolved.project_id)
                 } else {
@@ -1084,7 +1086,9 @@ impl Command {
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
                     "warnings":AuthoringDiagnostics::collect(&request, files.html_warnings.clone()).warnings,
                     "files":files.specs,"routeReady":route_ready});
-                if !route_ready {
+                if route_issue.is_object() {
+                    result["routeIssue"] = route_issue;
+                } else if !route_ready {
                     result["routeHint"] = json!(routes::WEBHOOK_HINT);
                 }
                 return Ok(result);
@@ -1434,6 +1438,8 @@ impl Command {
                             id=id.as_str()
                         )
                     };
+                    let fix = result["routeIssue"]["fix"].as_str().map(str::to_owned);
+                    let next = fix.unwrap_or(next);
                     eprintln!("{next}");
                     result["nextAction"] = json!(next);
                 }

@@ -192,7 +192,8 @@ you trust publishers to request delivery to private and loopback addresses.
 
 ## T3 return delivery
 
-Install T3 and map the originating project first. Follow the
+Install T3 and connect the originating T3 project and the card's Meatbox project first. They can
+be different projects. Removing either connection holds delivery. Follow the
 [thread setup](../skills/meatbox/references/t3.md#connect-a-staged-request) in the originating
 thread.
 MCP installation tokens work only at `/mcp`. A CLI publisher with route permission can

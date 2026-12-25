@@ -484,7 +484,9 @@ impl Command {
                             ctx.webhook_url =
                                 registered_t3(client, &ctx)?.and_then(|r| r.webhook_url);
                         }
-                        args["webhookUrl"] = json!(ctx.webhook_url);
+                        if let Some(url) = &ctx.webhook_url {
+                            args["webhookUrl"] = json!(url);
+                        }
                         ctx.route.transport = Transport::Webhook;
                     }
                     let mut record = ctx.into_record();

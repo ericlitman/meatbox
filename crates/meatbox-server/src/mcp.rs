@@ -128,7 +128,9 @@ fn warnings(receipt: &Value) -> Value {
 fn tools() -> Vec<Value> {
     let context = json!({"type":"object","additionalProperties":false,
         "properties":{"environmentId":{"type":"string"},"threadId":{"type":"string"},
-            "projectId":{"type":"string"}},"required":["environmentId","threadId"]});
+            "projectId":{"type":"string","description":
+                "The T3 project this thread is in, whichever project the card is filed under."}},
+        "required":["environmentId","threadId"]});
     let definitions = [
         (
             "context",
@@ -221,6 +223,8 @@ fn tools() -> Vec<Value> {
                         "description":"MIME type such as image/png or text/html."}}}}),
                     "revision" | "baseRevision" => json!({"type":"integer","minimum":1}),
                     "handledElsewhere" => json!({"type":"boolean"}),
+                    "project" => json!({"type":"string","minLength":1,"description":
+                        "The Meatbox project for the card. Defaults to the one context.projectId is connected to."}),
                     _ => json!({"type":"string","minLength":1}),
                 };
             }
@@ -383,6 +387,9 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
             } else {
                 Ok(vec![])
             };
+            let granted = matches!(name, "ask" | "check")
+                && args["context"]["projectId"].is_null()
+                && db.has_t3_grant();
             let outcome = files.and_then(|files| {
                 if matches!(name, "connect_return_route" | "challenge_return_route") {
                     return t3_binding::execute(
@@ -403,6 +410,7 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                             caller,
                             installation,
                             environment,
+                            granted,
                         };
                         Ok((session.call(name, &args, files)?, write))
                     },
@@ -411,8 +419,8 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
             let (data, failed) = match outcome {
                 Ok(v) => (v, false),
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
-                Err(Error(_, code, mut details)) => {
-                    details["code"] = json!(code);
+                Err(e) => {
+                    let mut details = e.body();
                     if name == "check" {
                         details["pass"] = json!(false);
                     }
@@ -433,39 +441,32 @@ struct Session<'a> {
     caller: Credential,
     installation: String,
     environment: String,
+    granted: bool,
+}
+
+fn project_fix(mut error: Error) -> Error {
+    if error.1 == "project_ambiguous" {
+        error.2["fix"] = json!(
+            "Pass context.projectId for this thread's own project, \
+             or project to choose one of the listed options."
+        );
+    } else if error.1.starts_with("project_") {
+        error.2["fix"] = json!("Set project to one of the listed options.");
+    }
+    error
 }
 
 impl Session<'_> {
-    fn t3_projects(&self, project: &str) -> Result<Vec<String>> {
-        Ok(self
-            .conn
-            .prepare(
-                "SELECT t3_project_id FROM t3_installation_projects
-                 WHERE installation_id=? AND project_id=?",
-            )?
-            .query_map(params![self.installation, project], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?)
-    }
-
     fn call(&self, name: &str, args: &Value, files: Vec<blobs::Inline>) -> Result<Value> {
         let (conn, account, caller) = (self.conn, self.account, &self.caller);
         let ctx = &args["context"];
         if ctx["environmentId"] != self.environment {
             return Err(FORBIDDEN);
         }
-        let mapped = ctx["projectId"]
-            .as_str()
-            .map(|project| -> Result<String> {
-                conn.query_row(
-                    "SELECT project_id FROM t3_installation_projects
-                WHERE installation_id=? AND t3_project_id=?",
-                    params![self.installation, project],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or(FORBIDDEN)
-            })
-            .transpose()?;
+        let claimed = ctx["projectId"].as_str();
+        let connected = |t3_project: Option<&str>, project: Option<&str>| {
+            t3_binding::connected(conn, account, &self.installation, t3_project, project)
+        };
         let link = meatbox_core::ThreadUrl::t3_route(
             &self.environment,
             ctx["threadId"].as_str().ok_or(INVALID)?,
@@ -475,22 +476,16 @@ impl Session<'_> {
             .parse()
             .map_err(|_| INTERNAL)?;
         let cid = owner.as_str();
-        let ready = conn
+        let route = conn
             .query_row(
                 "SELECT credential_id,owner_consumer_id,CASE WHEN verified_conversation_link=?1
-            THEN (SELECT p.project_id FROM t3_return_bindings b JOIN t3_installation_projects p
+            THEN (SELECT b.t3_project_id FROM t3_return_bindings b JOIN t3_installation_projects p
                 USING(account_id,installation_id,t3_project_id)
                 WHERE b.account_id=c.account_id AND b.conversation_id=c.conversation_id
                 AND b.route_version=c.route_version AND b.installation_id=?4
                 AND (?5 IS NULL OR b.t3_project_id=?5)) END
             FROM conversation_routes c WHERE account_id=?2 AND conversation_id=?3",
-                params![
-                    link,
-                    account.account_id,
-                    cid,
-                    self.installation,
-                    ctx["projectId"].as_str()
-                ],
+                params![link, account.account_id, cid, self.installation, claimed],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -500,57 +495,63 @@ impl Session<'_> {
                 },
             )
             .optional()?;
-        if ready
+        if route
             .as_ref()
             .is_some_and(|(cred, consumer, _)| cred != &caller.credential_id || consumer != cid)
         {
             return Err(FORBIDDEN);
         }
-        let bound_project = ready.and_then(|r| r.2);
-        let route = json!({"ownerConsumerId":cid,"verifiedConversationLink":link});
-        let owns = |id: &str| -> Result<bool> {
-            let r = inbox::load(conn, account, caller, id)?;
-            let still_mapped: bool = conn.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM t3_installation_requests q
-                WHERE q.installation_id=?1 AND q.request_id=?2 AND q.t3_project_id IS NOT NULL
-                AND (q.t3_project_id IS NOT coalesce(?3,q.t3_project_id) OR NOT EXISTS(
-                    SELECT 1 FROM t3_installation_projects p WHERE p.installation_id=?1
-                    AND p.t3_project_id=q.t3_project_id AND p.project_id=?4)))",
-                params![
-                    self.installation,
-                    id,
-                    ctx["projectId"].as_str(),
-                    r.identity.project_id.as_str()
-                ],
-                |row| row.get(0),
-            )?;
-            Ok(still_mapped
-                && r.authority.publisher_id.as_str() == caller.credential_id
-                && r.identity.conversation_id.as_str() == cid
-                && r.return_route.owner_consumer_id == owner
-                && mapped
-                    .as_ref()
-                    .is_none_or(|p| p == r.identity.project_id.as_str()))
-        };
-        let setup = |result: &mut Value, outbound: bool| -> Result<()> {
-            result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
-                    &account.account_id,&link),"next":"connect_return_route"});
-            if outbound {
-                let issue = json!({"context":ctx,"requestId":result["requestId"],
-                    "revision":result["revision"]});
-                result["setup"]["outbound"] = t3_binding::issue(conn, account, caller, &issue)?;
-            }
-            Ok(())
-        };
-        if name == "prepare_upload" {
-            let input = json!({
-                "explicitProject": args.get("project").cloned().unwrap_or(Value::Null),
-                "project": mapped
-            });
-            let project = inbox::resolve(conn, account, caller, &input, "publish")?;
-            if mapped.as_ref().is_some_and(|id| &project.project_id != id) {
+        let home = route.and_then(|r| r.2);
+        let owned = |id: &str| -> Result<()> {
+            let r = inbox::load_without_project_check(conn, account, caller, id)?;
+            let origin = conn
+                .query_row(
+                    "SELECT t3_project_id FROM t3_installation_requests
+                    WHERE installation_id=? AND request_id=?",
+                    params![self.installation, id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            let origin = origin.as_deref();
+            if r.authority.publisher_id.as_str() != caller.credential_id
+                || r.identity.conversation_id.as_str() != cid
+                || r.return_route.owner_consumer_id != owner
+                || claimed.zip(origin).is_some_and(|(now, then)| now != then)
+            {
                 return Err(FORBIDDEN);
             }
+            connected(claimed.or(origin), Some(r.identity.project_id.as_str()))
+        };
+        let setup = |result: &mut Value| -> Result<()> {
+            let issue = json!({"context":ctx,"requestId":result["requestId"],
+                "revision":result["revision"]});
+            result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
+                    &account.account_id,&link),"next":"connect_return_route",
+                "outbound":t3_binding::issue(conn, account, caller, &issue)?});
+            Ok(())
+        };
+        let own_project = || -> Result<Option<String>> {
+            connected(claimed, None)?;
+            Ok(conn
+                .query_row(
+                    "SELECT project_id FROM t3_installation_projects
+                    WHERE installation_id=? AND t3_project_id=?",
+                    params![self.installation, claimed],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        };
+        let resolve = |input: &Value| -> Result<meatbox_core::routing::Project> {
+            let project =
+                inbox::resolve(conn, account, caller, input, "publish").map_err(project_fix)?;
+            connected(None, Some(&project.project_id))?;
+            Ok(project)
+        };
+        if name == "prepare_upload" {
+            let own = own_project()?;
+            let project =
+                resolve(&json!({"project":args.get("project").cloned().or(own.map(Value::from))}))?;
             return blobs::prepare_mcp(conn, account, caller, &project, &args["files"]);
         }
         if matches!(name, "context" | "ask" | "check") {
@@ -562,24 +563,17 @@ impl Session<'_> {
             {
                 return Err(INVALID);
             }
+            let own = own_project()?;
             input["explicitProject"] = args.get("project").cloned().unwrap_or(Value::Null);
             if input.get("project").is_none() {
-                input["project"] = json!(mapped);
+                input["project"] = json!(own.filter(|_| args.get("project").is_none()));
             }
-            let project = match inbox::resolve(conn, account, caller, &input, "publish") {
+            let project = match resolve(&input) {
                 Ok(p) => Some(p),
                 Err(e) if name == "context" && e.1 == "project_ambiguous" => None,
                 Err(e) => return Err(e),
             };
-            if mapped
-                .as_ref()
-                .is_some_and(|id| project.as_ref().is_none_or(|p| &p.project_id != id))
-            {
-                return Err(FORBIDDEN);
-            }
-            let ready = bound_project
-                .as_ref()
-                .is_some_and(|bound| project.as_ref().is_some_and(|p| &p.project_id == bound));
+            let ready = home.is_some();
             if name == "context" {
                 return Ok(
                     json!({"projects":projects::visible(conn,account,&caller.grants)?,
@@ -588,17 +582,12 @@ impl Session<'_> {
                     "showRealAfterPreviews":account.show_real_after_previews(conn)?}),
                 );
             }
-            let origin = match ctx["projectId"].as_str() {
-                Some(id) => Some(id.to_owned()),
-                None => {
-                    let resolved = project.as_ref().ok_or(INTERNAL)?;
-                    let mut ids = self.t3_projects(&resolved.project_id)?;
-                    if ids.len() > 1 {
-                        return Err(FORBIDDEN);
-                    }
-                    ids.pop()
-                }
-            };
+            let artifact = input["interaction"]["kind"] == "artifact";
+            if !(claimed.is_some() || ready || artifact || self.granted)
+                && t3_binding::sole_project(conn, account, &self.installation)?.is_none()
+            {
+                return Err(t3_binding::project_required());
+            }
             let check = name == "check";
             if !input["presentation"].is_object() {
                 return Err(INVALID);
@@ -608,12 +597,11 @@ impl Session<'_> {
             {
                 input["presentation"]["threadUrl"] = json!(link);
             }
-            input["returnRoute"] = route;
+            input["returnRoute"] = json!({"ownerConsumerId":cid,"verifiedConversationLink":link});
             if check {
                 input["returnRoute"]["routeRevision"] = json!(1);
                 input["returnRoute"]["transport"] = json!("pollOnly");
             }
-            let artifact = input["interaction"]["kind"] == "artifact";
             input["mode"] = json!(if ready || artifact {
                 "publish"
             } else {
@@ -658,12 +646,21 @@ impl Session<'_> {
                 "routeReady":ready}));
             }
             let rid = result["requestId"].as_str().ok_or(INTERNAL)?.to_owned();
-            if result["replayed"] == true && !owns(&rid)? {
-                return Err(FORBIDDEN);
+            if result["replayed"] == true {
+                if let Some(home) = &home {
+                    t3_binding::repair_conversation_origin(
+                        conn,
+                        account,
+                        &self.installation,
+                        cid,
+                        home,
+                    )?;
+                }
+                owned(&rid)?;
             }
             conn.execute(
                 "INSERT OR IGNORE INTO t3_installation_requests VALUES (?,?,?)",
-                params![self.installation, rid, origin],
+                params![self.installation, rid, claimed.or(home.as_deref())],
             )?;
             if result["published"] == false && result["state"] == "staged" {
                 if ready {
@@ -683,7 +680,7 @@ impl Session<'_> {
                     }
                     return Ok(published);
                 }
-                setup(&mut result, origin.is_some())?;
+                setup(&mut result)?;
             }
             return Ok(result);
         }
@@ -705,13 +702,12 @@ impl Session<'_> {
         } else {
             args["requestId"].as_str().ok_or(INVALID)?.into()
         };
-        if !owns(&rid)? {
-            return Err(FORBIDDEN);
-        }
+        owned(&rid)?;
         match name {
             "revise" => {
                 let mut result =
-                    inbox::revise_request(conn, account, caller, &rid, args, Some(files))?;
+                    inbox::revise_request(conn, account, caller, &rid, args, Some(files))
+                        .map_err(project_fix)?;
                 let request: meatbox_core::DecisionRequest =
                     serde_json::from_value(result["request"].clone()).map_err(|_| INTERNAL)?;
                 result["warnings"] = json!(
@@ -722,10 +718,7 @@ impl Session<'_> {
                     .warnings
                 );
                 if result["state"] == "staged" {
-                    let outbound = !self
-                        .t3_projects(result["projectId"].as_str().ok_or(INTERNAL)?)?
-                        .is_empty();
-                    setup(&mut result, outbound)?;
+                    setup(&mut result)?;
                 }
                 Ok(result)
             }
@@ -734,9 +727,7 @@ impl Session<'_> {
                     if args["handledElsewhere"] == true {
                         return Err(INVALID);
                     }
-                    if !owns(next)? {
-                        return Err(FORBIDDEN);
-                    }
+                    owned(next)?;
                 }
                 let mut input = args.clone();
                 input.as_object_mut().ok_or(INVALID)?.remove("context");
@@ -749,8 +740,11 @@ impl Session<'_> {
                 }
                 detail["revision"] = detail["request"]["revision"]["revision"].clone();
                 if let Some(next) = detail["replacementRequestId"].as_str() {
-                    if !owns(next)? {
-                        detail["replacementRequestId"] = Value::Null;
+                    match owned(next) {
+                        Err(e) if e.0 == StatusCode::FORBIDDEN => {
+                            detail["replacementRequestId"] = Value::Null;
+                        }
+                        result => result?,
                     }
                 }
                 Ok(detail)

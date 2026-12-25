@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -19,12 +20,15 @@ use tower::ServiceExt;
 
 const BEARER: &str = "synthetic-delivery-grant";
 const PROJECT: &str = "project";
+const SIBLING: &str = "sibling";
 const THREAD: &str = "origin";
 const LOCAL: &str = "local";
 
 #[derive(Default)]
 struct Peer {
     task: Value,
+    home: Option<String>,
+    archived: bool,
     edited: bool,
     failed_delete: bool,
     deletes: usize,
@@ -82,7 +86,8 @@ async fn remote(
                     if peer.edited && peer.reads > 0 {
                         task["prompt"] = json!("edited");
                     }
-                    json!({"tasks":[task]})
+                    let known = task["scheduledTaskId"] == args["scheduledTaskId"];
+                    json!({"tasks":if known{json!([task])}else{json!([])}})
                 }
                 "delete_scheduled_task" => {
                     peer.deletes += 1;
@@ -126,10 +131,11 @@ async fn remote(
                     if peer.approval_after_read {
                         peer.pending = 1;
                     }
-                    json!({"thread":{"projectId":PROJECT,"threadId":THREAD,
+                    json!({"thread":{"projectId":peer.home.as_deref().unwrap_or(PROJECT),
+                        "threadId":THREAD,
                         "runtimeMode":peer.mode.as_deref().unwrap_or("auto"),
                         "interactionMode":peer.interaction.as_deref().unwrap_or("plan"),
-                        "pendingRequestCount":pending,"archived":false}})
+                        "pendingRequestCount":pending,"archived":peer.archived}})
                 }
                 "t3_thread_send" => {
                     assert_eq!(
@@ -335,8 +341,14 @@ impl Fixture {
     fn context(&self) -> Value {
         json!({"environmentId":self.environment,"threadId":THREAD,"projectId":PROJECT})
     }
-    async fn rpc(&self, name: &str, mut args: Value) -> Value {
-        args["context"] = self.context();
+    fn unclaimed(&self) -> Value {
+        json!({"environmentId":self.environment,"threadId":THREAD})
+    }
+    async fn rpc(&self, name: &str, args: Value) -> Value {
+        self.rpc_with(name, self.context(), args).await
+    }
+    async fn rpc_with(&self, name: &str, context: Value, mut args: Value) -> Value {
+        args["context"] = context;
         let result = self
             .post(
                 "/mcp",
@@ -354,6 +366,32 @@ impl Fixture {
             "question":"What?"},"evidence":{"attachments":[]},"interaction":{"kind":"response"}}}),
         )
         .await
+    }
+    async fn connect_projects(&self, projects: &Value) {
+        let installation: String = self
+            .db
+            .query_row("SELECT installation_id FROM t3_installations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        self.api(
+            "PUT",
+            &format!("/v1/t3/installations/{installation}"),
+            json!({"environmentId":self.environment,"projects":projects}).to_string(),
+        )
+        .await;
+    }
+    async fn connect_sibling(&self) -> Value {
+        let demo: String = self
+            .db
+            .query_row("SELECT project_id FROM t3_installation_projects", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let reports = self.post("/v1/projects", json!({"slug":"reports"})).await;
+        let projects = json!({(PROJECT):demo,(SIBLING):reports["projectId"]});
+        self.connect_projects(&projects).await;
+        projects
     }
     async fn staged(&self, hook: bool) -> Value {
         let result = self.ask("first").await;
@@ -563,7 +601,7 @@ async fn migration_from_six_preserves_installations() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(state, (15, "installation".into()));
+    assert_eq!(state, (16, "installation".into()));
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
             .get::<_, i64>(
@@ -609,9 +647,9 @@ async fn challenge_is_scoped_single_use_and_atomic() {
     f.peer.lock().unwrap().wrong_environment = false;
     f.db.execute("UPDATE t3_binding_challenges SET expires_at=0", [])
         .unwrap();
-    assert_eq!(
-        f.rpc("connect_return_route", args.clone()).await["code"],
-        "forbidden"
+    refused(
+        &f.rpc("connect_return_route", args.clone()).await,
+        "t3_challenge_expired",
     );
     assert_eq!(
         f.number("SELECT count(*) FROM t3_binding_challenges WHERE consumed_at IS NOT NULL"),
@@ -664,10 +702,7 @@ async fn challenge_is_scoped_single_use_and_atomic() {
     assert_eq!(f.number("SELECT published FROM active_requests"), 1);
     assert_eq!(f.peer.lock().unwrap().deletes, 1);
     next["scheduledTaskId"] = json!("different");
-    assert_eq!(
-        f.rpc("connect_return_route", next).await["code"],
-        "forbidden"
-    );
+    refused(&f.rpc("connect_return_route", next).await, "not_staged");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1546,7 +1581,7 @@ async fn staged_requests_publish_on_an_existing_binding_without_a_route_change()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn binding_without_a_t3_project_requires_a_unique_mapping() {
+async fn binding_without_a_t3_project_reads_it_from_t3_or_requires_it() {
     let f = Fixture::new(LOCAL).await;
     let context = json!({"environmentId":LOCAL,"threadId":THREAD});
     let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
@@ -1579,16 +1614,33 @@ async fn binding_without_a_t3_project_requires_a_unique_mapping() {
         [],
     )
     .unwrap();
-    let ambiguous = f.post("/v1/requests", stage("ambiguous")).await;
-    let (status, refused) = f
-        .send(
-            &f.owner,
-            "POST",
-            "/v1/t3/return-route/challenge",
-            json!({"requestId":ambiguous["requestId"],"revision":1,"context":context}).to_string(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    f.db.execute("DELETE FROM t3_return_bindings", []).unwrap();
+    let account = request["request"]["authority"]["recipientId"]
+        .as_str()
+        .unwrap();
+    let hook = json!({"schedule_task":meatbox_harness::webhook_task(account, &link)});
+    let connect = |rid: &Value| {
+        let mut args = f.binding(rid, &hook, true);
+        args["context"] = context.clone();
+        args.to_string()
+    };
+    let path = "/v1/t3/return-route";
+    f.peer.lock().unwrap().missing = true;
+    let offline = f.post("/v1/requests", stage("offline")).await;
+    refused(&offline["routeIssue"], "t3_project_required");
+    let args = connect(&offline["requestId"]);
+    let (status, body) = f.send(&f.owner, "POST", path, args.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    refused(&body, "t3_project_required");
+    f.peer.lock().unwrap().missing = false;
+    let online = f.post("/v1/requests", stage("online")).await;
+    assert_eq!(online["routeReady"], false, "{online}");
+    assert!(online.get("routeIssue").is_none(), "{online}");
+    assert_eq!(f.api("POST", path, args).await["published"], true);
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_return_bindings WHERE t3_project_id='project'"),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1643,7 +1695,7 @@ async fn an_offline_environment_does_not_block_cleanup_elsewhere() {
     let args = f.staged(false).await;
     f.db.execute(
         "INSERT INTO t3_binding_challenges SELECT c.account_id,'0',i.installation_id,
-        c.credential_id,c.t3_project_id,c.conversation_id,c.request_id,c.revision,
+        c.credential_id,c.conversation_id,c.request_id,c.revision,
         c.expected_route_version,c.expires_at,1,'offline','fingerprint'
         FROM t3_binding_challenges c JOIN t3_installations i ON i.environment_id='offline'",
         [],
@@ -2445,7 +2497,7 @@ async fn mcp_cancel_staged_request_stays_private() {
     assert!(replayed.get("setup").is_none());
 
     let connect = f.rpc("connect_return_route", binding).await;
-    assert_eq!(connect["code"], "forbidden", "{connect}");
+    refused(&connect, "already_terminal");
     assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 0);
     assert_eq!(
         f.number(&format!(
@@ -2873,6 +2925,438 @@ async fn mcp_cancel_reference_and_expired_requests() {
     let exp_detail = f.rpc("get", json!({"requestId":exp_id})).await;
     assert_eq!(exp_detail["request"]["revision"]["state"], "staged");
     assert!(exp_detail["outcome"].is_null());
+}
+
+fn refused(error: &Value, code: &str) {
+    assert_eq!(error["code"], code, "{error}");
+    assert!(
+        error["fix"].as_str().is_some_and(|fix| !fix.is_empty()),
+        "{error}"
+    );
+}
+
+fn card(key: &str, project: &str) -> Value {
+    json!({"idempotencyKey":key,"project":project,"manifest":{
+        "presentation":{"title":"Test","question":"What?"},
+        "evidence":{"attachments":[]},"interaction":{"kind":"response"}}})
+}
+
+fn wakes(peer: &Peer, event: &str) -> usize {
+    let deduplicated: HashSet<_> = peer.hooks.iter().map(Value::to_string).collect();
+    let sent = peer.messages.iter().map(|m| m["message"].to_string());
+    sent.chain(deduplicated)
+        .filter(|wake| wake.contains(event))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_project() {
+    for (hook, claimed, in_manifest) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let f = Fixture::new(LOCAL).await;
+        let projects = f.connect_sibling().await;
+        let context = if claimed { f.context() } else { f.unclaimed() };
+        let call = |name: &'static str, args| f.rpc_with(name, context.clone(), args);
+        let reports = |key| {
+            let mut args = card(key, "reports");
+            if in_manifest {
+                args["manifest"]["project"] = args["project"].take();
+                args.as_object_mut().unwrap().remove("project");
+            }
+            args
+        };
+        let staged = call("ask", reports("first")).await;
+        assert_eq!(staged["state"], "staged", "{staged}");
+        let setup = if hook {
+            &staged["setup"]
+        } else {
+            &staged["setup"]["outbound"]
+        };
+        let args = f.binding(&staged["requestId"], setup, hook);
+        let first = call("connect_return_route", args).await;
+        assert_eq!(first["published"], true, "{first}");
+        assert_eq!(first["projectId"], projects[SIBLING]);
+        assert_eq!(
+            first["request"]["presentation"]["threadUrl"],
+            "t3-thread://v2/local/origin"
+        );
+        assert_eq!(
+            f.number("SELECT count(*) FROM t3_return_bindings WHERE t3_project_id='project'"),
+            1
+        );
+        let rid = first["requestId"].as_str().unwrap();
+        let eid = f.answer(rid, None).await;
+        wait(|| wakes(&f.peer.lock().unwrap(), &eid) == 1).await;
+        let read = call("get", json!({"requestId":rid,"eventId":eid})).await;
+        assert_eq!(read["event"]["eventId"], eid, "{read}");
+        let ack = call("ack", json!({"eventId":eid})).await;
+        assert_eq!(ack["delivery"], "acknowledged", "{ack}");
+        f.resume().await;
+
+        let mut own = card("own", "demo");
+        if claimed {
+            own.as_object_mut().unwrap().remove("project");
+        }
+        let own = call("ask", own).await;
+        assert_eq!(own["published"], true, "{own}");
+        assert_eq!(own["projectId"], projects[PROJECT]);
+        let next = call("ask", reports("next")).await;
+        assert_eq!(next["published"], true, "{next}");
+        assert_eq!(next["projectId"], projects[SIBLING]);
+        assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 1);
+        let rid = next["requestId"].as_str().unwrap();
+        let asked = f
+            .post(
+                &format!("/v1/requests/{rid}/clarifications"),
+                json!({"baseRevision":1,"text":"Which one?"}),
+            )
+            .await;
+        let question = asked["event"]["eventId"].as_str().unwrap();
+        wait(|| wakes(&f.peer.lock().unwrap(), question) == 1).await;
+        let reply = call(
+            "reply",
+            json!({"requestId":rid,"eventId":question,"text":"The first"}),
+        )
+        .await;
+        assert_eq!(reply["request"]["revision"]["state"], "open", "{reply}");
+        let mut manifest = card("", "")["manifest"].clone();
+        manifest["changeSummary"] = json!("Reworded");
+        let revised = call(
+            "revise",
+            json!({"requestId":rid,"baseRevision":1,"manifest":manifest}),
+        )
+        .await;
+        assert_eq!(revised["revision"], 2, "{revised}");
+        let cancelled = call(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":2,"reason":"No longer needed"}),
+        )
+        .await;
+        assert_eq!(cancelled["outcome"]["kind"], "cancelled", "{cancelled}");
+        assert_eq!(wakes(&f.peer.lock().unwrap(), &eid), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepared_uploads_follow_the_card_project() {
+    let f = Fixture::new(LOCAL).await;
+    let projects = f.connect_sibling().await;
+    let bytes = "proof sheet";
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    let prepared = f
+        .rpc(
+            "prepare_upload",
+            json!({"project":"reports","files":[
+                {"digest":digest,"byteSize":bytes.len(),"mediaType":"text/plain"}]}),
+        )
+        .await;
+    assert_eq!(
+        prepared["resolvedProjectId"], projects[SIBLING],
+        "{prepared}"
+    );
+    let upload = &prepared["uploads"][0];
+    let path = url::Url::parse(upload["uploadUrl"].as_str().unwrap()).unwrap();
+    f.api("PUT", path.path(), bytes).await;
+    let mut args = card("unused", "reports");
+    args.as_object_mut().unwrap().remove("idempotencyKey");
+    args["manifest"]["evidence"]["attachments"] = json!([{"id":"proof","mediaType":"text/plain",
+        "accessibleDescription":"The proof sheet","blindSafe":true,
+        "availability":upload["availability"]}]);
+    let checked = f.rpc("check", args).await;
+    assert_eq!(checked["pass"], true, "{checked}");
+    assert_eq!(checked["resolvedProject"]["projectId"], projects[SIBLING]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn talk_it_through_a_card_under_another_project() {
+    let f = Fixture::new(LOCAL).await;
+    let projects = f.connect_sibling().await;
+    let staged = f.ask("own").await;
+    let args = f.binding(&staged["requestId"], &staged["setup"]["outbound"], false);
+    f.rpc("connect_return_route", args).await;
+    let sent = f.rpc("ask", card("reports", "reports")).await;
+    let rid = sent["requestId"].as_str().unwrap();
+    let path = format!("/v1/requests/{rid}/conversation");
+    assert_eq!(
+        f.post(&path, json!({})).await["threadUrl"],
+        "t3-thread://v2/local/origin"
+    );
+    assert!(f.peer.lock().unwrap().launches.is_empty());
+    f.db.execute(
+        "UPDATE request_revisions SET request_json=json_remove(request_json,
+        '$.presentation.threadUrl','$.returnRoute.verifiedConversationLink')",
+        [],
+    )
+    .unwrap();
+    for removed in [PROJECT, SIBLING] {
+        let mut kept = projects.clone();
+        kept.as_object_mut().unwrap().remove(removed);
+        f.connect_projects(&kept).await;
+        let (status, body) = f.send(&f.owner, "POST", &path, "{}").await;
+        assert_eq!(status, 503, "{body}");
+        assert_eq!(body["code"], "t3_project_unavailable");
+    }
+    f.connect_projects(&projects).await;
+    assert_eq!(
+        f.post(&path, json!({})).await["threadUrl"],
+        "t3-thread://v2/local/new%3Athread"
+    );
+    assert_eq!(f.peer.lock().unwrap().launches[0]["projectId"], PROJECT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_either_project_holds_delivery() {
+    for (hook, removed) in [
+        (true, PROJECT),
+        (true, SIBLING),
+        (false, PROJECT),
+        (false, SIBLING),
+    ] {
+        let f = Fixture::new(LOCAL).await;
+        let projects = f.connect_sibling().await;
+        let staged = f.rpc("ask", card("first", "reports")).await;
+        let setup = if hook {
+            &staged["setup"]
+        } else {
+            &staged["setup"]["outbound"]
+        };
+        let args = f.binding(&staged["requestId"], setup, hook);
+        let bound = f.rpc("connect_return_route", args).await;
+        assert_eq!(bound["published"], true, "{bound}");
+        let rid = bound["requestId"].as_str().unwrap();
+        let mut kept = projects.clone();
+        kept.as_object_mut().unwrap().remove(removed);
+        f.connect_projects(&kept).await;
+        let eid = f.answer(rid, None).await;
+
+        let read = f.rpc("get", json!({"requestId":rid})).await;
+        refused(&read, "t3_project_not_connected");
+        let own = f.rpc("ask", card("own", "demo")).await;
+        if removed == PROJECT {
+            assert_eq!(read["t3ProjectId"], PROJECT);
+            refused(&own, "t3_project_not_connected");
+        } else {
+            assert_eq!(read["projectId"], projects[SIBLING]);
+            assert_eq!(own["published"], true, "{own}");
+        }
+        f.resume().await;
+        if !hook {
+            wait(|| {
+                f.number(
+                    "SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason='binding_changed'",
+                ) == 1
+            })
+            .await;
+        } else if removed == PROJECT {
+            wait(|| {
+                f.number(
+                    "SELECT count(*) FROM delivery_events WHERE last_error='t3_setup_required'",
+                ) == 1
+            })
+            .await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(wakes(&f.peer.lock().unwrap(), &eid), 0);
+        f.connect_projects(&projects).await;
+        if hook {
+            wait(|| wakes(&f.peer.lock().unwrap(), &eid) == 1).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_thread_learns_nothing() {
+    let f = Fixture::new(LOCAL).await;
+    f.connect_sibling().await;
+    let staged = f.rpc("ask", card("first", "reports")).await;
+    let rid = &staged["requestId"];
+    let connect = f.binding(rid, &staged["setup"]["outbound"], false);
+    let mut stale = connect.clone();
+    stale["revision"] = json!(7);
+    let mut manifest = card("", "")["manifest"].clone();
+    manifest["changeSummary"] = json!("Reworded");
+    let foreign = json!({"environmentId":LOCAL,"threadId":"other","projectId":SIBLING});
+    for (name, args) in [
+        ("connect_return_route", connect),
+        ("connect_return_route", stale),
+        (
+            "challenge_return_route",
+            json!({"requestId":rid,"revision":1}),
+        ),
+        ("get", json!({"requestId":rid})),
+        (
+            "revise",
+            json!({"requestId":rid,"baseRevision":1,"manifest":manifest}),
+        ),
+        (
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"Not mine"}),
+        ),
+    ] {
+        let error = f.rpc_with(name, foreign.clone(), args).await;
+        assert_eq!(error, json!({"code":"forbidden"}), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_refused_connection_names_its_fix() {
+    let f = Fixture::new(LOCAL).await;
+    f.connect_sibling().await;
+    let mut check = card("", "reports");
+    check.as_object_mut().unwrap().remove("idempotencyKey");
+    let mut elsewhere = f.context();
+    elsewhere["projectId"] = json!("elsewhere");
+    for (name, args) in [("check", check.clone()), ("ask", card("early", "reports"))] {
+        let error = f.rpc_with(name, elsewhere.clone(), args.clone()).await;
+        refused(&error, "t3_project_not_connected");
+        assert_eq!(error["t3ProjectId"], "elsewhere");
+        f.peer.lock().unwrap().missing = true;
+        let error = f.rpc_with(name, f.unclaimed(), args).await;
+        refused(&error, "t3_project_required");
+        f.peer.lock().unwrap().missing = false;
+    }
+    assert_eq!(f.number("SELECT count(*) FROM requests"), 0);
+
+    let staged = f
+        .rpc_with("ask", f.unclaimed(), card("first", "reports"))
+        .await;
+    let args = f.binding(&staged["requestId"], &staged["setup"]["outbound"], false);
+    let task = f.peer.lock().unwrap().task.clone();
+    let connect = |context: Value, args: &Value| {
+        let args = args.clone();
+        f.rpc_with("connect_return_route", context, args)
+    };
+    let edited = |field: &str, value: Value| {
+        let mut peer = f.peer.lock().unwrap();
+        peer.task = task.clone();
+        peer.task[field] = value;
+    };
+
+    edited("projectId", json!("elsewhere"));
+    f.peer.lock().unwrap().home = Some("elsewhere".into());
+    let error = connect(f.unclaimed(), &args).await;
+    refused(&error, "t3_project_not_connected");
+    assert_eq!(error["t3ProjectId"], "elsewhere");
+    f.peer.lock().unwrap().home = None;
+
+    for (field, value) in [("boundThreadId", "other"), ("projectId", SIBLING)] {
+        edited(field, json!(value));
+        let error = connect(f.unclaimed(), &args).await;
+        refused(&error, "t3_task_elsewhere");
+        assert_eq!(error["t3ProjectId"], PROJECT);
+    }
+    edited("projectId", json!(PROJECT));
+    let mut sibling = f.context();
+    sibling["projectId"] = json!(SIBLING);
+    let error = connect(sibling, &args).await;
+    refused(&error, "t3_task_elsewhere");
+    assert_eq!(error["t3ProjectId"], PROJECT);
+
+    edited("prompt", json!("private edit"));
+    let error = connect(f.context(), &args).await;
+    refused(&error, "t3_task_differs");
+    assert_eq!(error["fields"], json!(["prompt"]));
+    assert!(!error.to_string().contains("private edit"));
+
+    edited("scheduledTaskId", json!("another"));
+    refused(&connect(f.context(), &args).await, "t3_task_missing");
+
+    edited("prompt", task["prompt"].clone());
+    f.peer.lock().unwrap().archived = true;
+    refused(&connect(f.context(), &args).await, "t3_thread_unavailable");
+    f.peer.lock().unwrap().archived = false;
+    f.peer.lock().unwrap().mode = Some("full-access".into());
+    refused(&connect(f.context(), &args).await, "t3_thread_unavailable");
+    f.peer.lock().unwrap().mode = None;
+
+    let mut unknown = args.clone();
+    unknown["nonce"] = json!("unknown");
+    refused(
+        &connect(f.context(), &unknown).await,
+        "t3_challenge_expired",
+    );
+    let reads = f.peer.lock().unwrap().reads;
+    f.peer.lock().unwrap().delay = Duration::from_millis(300);
+    let (error, ()) = tokio::join!(connect(f.context(), &args), async {
+        wait(|| f.peer.lock().unwrap().reads > reads).await;
+        f.db.execute("UPDATE t3_binding_challenges SET consumed_at=1", [])
+            .unwrap();
+    });
+    refused(&error, "t3_challenge_expired");
+    let used = f.peer.lock().unwrap().reads;
+    refused(&connect(f.context(), &args).await, "t3_challenge_expired");
+    assert_eq!(f.peer.lock().unwrap().reads, used);
+    f.db.execute(
+        "UPDATE t3_binding_challenges SET consumed_at=NULL,expires_at=0",
+        [],
+    )
+    .unwrap();
+    refused(&connect(f.context(), &args).await, "t3_challenge_expired");
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ambiguous_project_names_the_mcp_arguments() {
+    let f = Fixture::new(LOCAL).await;
+    f.connect_sibling().await;
+    let mut args = card("", "");
+    for key in ["idempotencyKey", "project"] {
+        args.as_object_mut().unwrap().remove(key);
+    }
+    let error = f.rpc_with("check", f.unclaimed(), args).await;
+    refused(&error, "project_ambiguous");
+    assert_eq!(error["options"], json!(["demo", "reports"]));
+    let fix = error["fix"].as_str().unwrap();
+    assert!(fix.contains("context.projectId") && !fix.contains("-p "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_repairs_a_wrongly_recorded_t3_project() {
+    let f = Fixture::new(LOCAL).await;
+    f.connect_sibling().await;
+    let mut staged = vec![];
+    for key in ["first", "second", "third"] {
+        staged.push(f.rpc("ask", card(key, "reports")).await);
+    }
+    let misfile = || {
+        f.db.execute(
+            "UPDATE t3_installation_requests SET t3_project_id='sibling'",
+            [],
+        )
+        .unwrap();
+    };
+    let repaired = || {
+        f.number(
+            "SELECT count(*) FROM t3_installation_requests q JOIN requests r USING(request_id)
+            WHERE q.t3_project_id='project' AND r.t3_project_id='project'",
+        ) == 3
+    };
+    misfile();
+    let setup = &staged[0]["setup"]["outbound"];
+    let args = f.binding(&staged[0]["requestId"], setup, false);
+    let task = args["scheduledTaskId"].clone();
+    let first = f.rpc("connect_return_route", args).await;
+    assert_eq!(first["published"], true, "{first}");
+    assert!(repaired());
+    misfile();
+    let second = f
+        .rpc(
+            "connect_return_route",
+            json!({"requestId":staged[1]["requestId"],"revision":1,"scheduledTaskId":task}),
+        )
+        .await;
+    assert_eq!(second["published"], true, "{second}");
+    assert!(repaired());
+    misfile();
+    let third = f.rpc("ask", card("third", "reports")).await;
+    assert_eq!(third["published"], true, "{third}");
+    assert!(repaired());
 }
 
 #[tokio::test]
