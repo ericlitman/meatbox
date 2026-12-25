@@ -253,6 +253,8 @@ struct MissingPixelsLabel: View {
 
 struct CanvasTool: ButtonStyle {
     let active: Bool
+    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Appearance.metadata)
@@ -261,7 +263,7 @@ struct CanvasTool: ButtonStyle {
             .background(.quaternary, in: Capsule())
             .frame(minWidth: Appearance.target, minHeight: Appearance.target)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.65 : 1)
+            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.65 : 1)
     }
 }
 
@@ -269,10 +271,10 @@ struct CanvasTools: View {
     let review: VisualReview
 
     var body: some View {
-        if review.editable, review.frames.contains(where: { !$0.sources.isEmpty }) {
+        if review.offersPins {
             toggle(.pin, "Pin", icon: "mappin", active: "mappin.circle.fill", help: "Place a pin")
         }
-        if review.canMark {
+        if review.offersMarks {
             toggle(.mark, "Mark", icon: "pencil.tip.crop.circle",
                    active: "pencil.tip.crop.circle.fill", help: "Mark a spot or an area")
         }
@@ -302,6 +304,7 @@ extension CanvasTools {
             review.tool = selected ? nil : tool
         }
         .buttonStyle(CanvasTool(active: selected))
+        .disabled(review.versions.earlier != nil)
         .help(help)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

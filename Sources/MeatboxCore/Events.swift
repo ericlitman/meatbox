@@ -174,6 +174,12 @@ public struct ImageMark: Codable, Equatable, Sendable {
 public struct ClarificationReply: Codable, Equatable, Sendable {
     public let questionEventId: EventId
     public let text: String
+    @OmitEmpty public private(set) var markAnswers: [MarkAnswer] = []
+}
+
+public struct MarkAnswer: Codable, Equatable, Sendable {
+    public let number: UInt32
+    public let text: String
 }
 
 public struct RevisionUpdate: Codable, Equatable, Sendable {

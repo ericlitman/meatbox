@@ -400,7 +400,11 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
         outcome.push(clarification.question.text.clone());
         let marks = clarification.question.marks.iter().flatten();
         outcome.extend(marks.map(|mark| mark.note.clone()));
-        outcome.extend(clarification.reply.as_ref().map(|reply| reply.text.clone()));
+        if let Some(reply) = &clarification.reply {
+            outcome.push(reply.text.clone());
+            let answers = reply.mark_answers.iter().flatten();
+            outcome.extend(answers.map(|answer| answer.text.clone()));
+        }
     }
     conn.execute(
         "INSERT INTO requests_fts VALUES (?,?,?,?,?,?,?,?)",
@@ -807,31 +811,42 @@ pub(super) fn request_detail(
         [&rid],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let unanswered: Option<String> = conn
-        .query_row(
-            "SELECT question_event_id FROM clarifications
-            WHERE request_id=? AND reply_json IS NULL",
-            [&rid],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let clarifications = r.clarifications.as_ref().map(|items| {
-        items
-            .iter()
-            .map(|item| {
-                let mut entry = json!(item);
-                entry["questionEventId"] = item
-                    .reply
-                    .as_ref()
-                    .map_or_else(|| json!(unanswered), |reply| json!(reply.question_event_id));
-                entry
-            })
-            .collect::<Vec<_>>()
-    });
+    let clarifications = r
+        .clarifications
+        .as_ref()
+        .map(|items| -> Result<Vec<Value>> {
+            items
+                .iter()
+                .zip(question_ids(conn, &rid)?)
+                .map(|(item, event)| {
+                    let mut entry = json!(item);
+                    let payload = question_payload(conn, &event)?;
+                    for key in ["goBackTo", "afterDigests"] {
+                        if let Some(value) = payload.get(key) {
+                            entry[key] = value.clone();
+                        }
+                    }
+                    entry["questionEventId"] = json!(event);
+                    Ok(entry)
+                })
+                .collect()
+        })
+        .transpose()?;
+    let mut request = json!(r);
+    for item in request
+        .get_mut("clarifications")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(reply) = item.get_mut("reply").and_then(Value::as_object_mut) {
+            reply.remove("markAnswers");
+        }
+    }
     let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
     let (card, open) = core::request_links(&r.authority.recipient_id, &r.identity.request_id);
     Ok(
-        json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
+        json!({"request":request,"outcome":r.outcome,"deliveryState":delivery,
             "cardUrl":card,"openUrl":open,
             "clarifications":clarifications,"replacementRequestId":replacement}),
     )
@@ -882,6 +897,8 @@ struct Revise {
     base_revision: u32,
     replacement: DecisionRequest,
     reply_to_event_id: Option<core::EventId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark_answers: Option<Vec<core::MarkAnswer>>,
 }
 
 async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
@@ -901,8 +918,12 @@ pub(super) fn revise_request(
 ) -> Result<Value> {
     let mut r = load(conn, account, caller, rid)?;
     caller.publisher(&r)?;
-    let (base_revision, submitted) = if inline.is_some() {
-        (revision_number(&input["baseRevision"])?, None)
+    let (base_revision, submitted, answers) = if inline.is_some() {
+        (
+            revision_number(&input["baseRevision"])?,
+            None,
+            mark_answers(&input["manifest"]["markAnswers"])?,
+        )
     } else {
         let mut input = input.clone();
         if let Some(presentation) = input.pointer_mut("/replacement/presentation") {
@@ -914,7 +935,11 @@ pub(super) fn revise_request(
         }
         let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
         check_request(rid, &command.request_id)?;
-        (command.base_revision, Some(command.replacement))
+        (
+            command.base_revision,
+            Some(command.replacement),
+            command.mark_answers,
+        )
     };
     check_revision(&r, base_revision)?;
     let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
@@ -1004,11 +1029,17 @@ pub(super) fn revise_request(
         }
     }
     if let Some(event) = input["replyToEventId"].as_str() {
-        if r.revision.state != RequestState::WaitingForReply {
+        if !matches!(
+            r.revision.state,
+            RequestState::WaitingForReply | RequestState::Open
+        ) {
             return Err(INVALID);
         }
         let summary = replacement.revision.change_summary.as_deref();
-        record_reply(conn, &mut r, event, summary.ok_or(INVALID)?)?;
+        record_reply(conn, &mut r, event, summary.ok_or(INVALID)?, answers)?;
+        check_version(conn, event, &replacement)?;
+    } else if answers.is_some() {
+        return Err(INVALID);
     } else if r.revision.state == RequestState::WaitingForReply {
         return Err(conflict("reply_required", &r));
     }
@@ -1224,6 +1255,7 @@ async fn commit_answer(
         if correction {
             save(conn, &r)?;
         } else {
+            events::retire(conn, &rid, None)?;
             save_settlement(conn, &r, Some(&caller.credential_id))?;
         }
         blobs::promote_answer_blobs(conn, account, caller, &r)?;
@@ -1266,6 +1298,100 @@ fn marks(value: &Value) -> Result<Option<Vec<core::ImageMark>>> {
     Ok(Some(marks))
 }
 
+fn mark_answers(value: &Value) -> Result<Option<Vec<core::MarkAnswer>>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    core::decode_write(value)
+        .map(Some)
+        .map_err(Error::validation)
+}
+
+fn question_ids(conn: &Connection, rid: &str) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare(
+            "SELECT c.question_event_id FROM clarifications c
+            JOIN delivery_events e ON e.event_id=c.question_event_id
+            WHERE c.request_id=? ORDER BY e.rowid",
+        )?
+        .query_map([rid], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn question_payload(conn: &Connection, event: &str) -> Result<Value> {
+    let raw: String = conn.query_row(
+        "SELECT payload_json FROM delivery_events WHERE event_id=?",
+        [event],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn earlier_version(conn: &Connection, r: &DecisionRequest, target: &Value) -> Result<Value> {
+    let issue = |fix: &str| {
+        Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_version",
+            json!({"fix":fix}),
+        )
+    };
+    let number = revision_number(target)?;
+    if number == 0 || number >= r.revision.revision {
+        return Err(issue("Name an earlier revision of this request."));
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT request_json FROM request_revisions
+            WHERE request_id=? AND revision=? AND published",
+            params![r.identity.request_id.as_str(), number],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let earlier: Option<DecisionRequest> = raw.map(|raw| serde_json::from_str(&raw)).transpose()?;
+    let digests = earlier
+        .and_then(|earlier| earlier.after_digests())
+        .ok_or_else(|| issue("Name a published revision that has an After image."))?;
+    Ok(json!(digests))
+}
+
+fn check_version(conn: &Connection, event: &str, replacement: &DecisionRequest) -> Result<()> {
+    let expected = &question_payload(conn, event)?["afterDigests"];
+    if expected.is_null() || *expected == json!(replacement.after_digests()) {
+        return Ok(());
+    }
+    Err(Error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "wrong_version",
+        json!({"afterDigests":expected,
+            "fix":"Send the After images whose digests are in afterDigests."}),
+    ))
+}
+
+fn stop_waiting(conn: &Connection, r: &mut DecisionRequest, input: &Value) -> Result<Value> {
+    if ["marks", "goBackTo", "anchors"]
+        .iter()
+        .any(|key| !input[key].is_null())
+        || !(input["text"].is_null() || input["text"] == "")
+    {
+        return Err(INVALID);
+    }
+    let rid = r.identity.request_id.as_str().to_owned();
+    let event = question_ids(conn, &rid)?
+        .pop()
+        .ok_or_else(|| conflict("not_waiting", r))?;
+    if r.revision.state != RequestState::Open {
+        check_revision(r, revision_number(&input["baseRevision"])?)?;
+        if r.revision.state != RequestState::WaitingForReply {
+            return Err(conflict("not_waiting", r));
+        }
+        r.revision.state = RequestState::Open;
+        r.revision.updated_at = clock()?.max(r.revision.updated_at);
+        save(conn, r)?;
+    }
+    Ok(json!({"status":"committed","replay":false,
+        "event":events::get_event(conn,&event)?,"currentRevision":r.revision.revision}))
+}
+
 async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     let key = header_key(&auth)?.ok_or(INVALID)?;
     auth.run(move |conn, account, caller| {
@@ -1278,6 +1404,12 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         }
         if input["requestId"].as_str().is_some_and(|v| v != rid) {
             return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
+        }
+        if input["stopWaiting"] == true {
+            let result = stop_waiting(conn, &mut r, &input)?;
+            return replay
+                .save(conn, r.identity.project_id.as_str(), result)
+                .map(|v| Json(v).into_response());
         }
         let rev = revision_number(&input["baseRevision"])?;
         check_revision(&r, rev)?;
@@ -1317,8 +1449,15 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         if !anchors.is_empty() && (r.blind() || known != anchors.len()) {
             return Err(INVALID);
         }
-        let eid = id("evt")?;
         let mut payload = json!(core::EventPayload::ClarificationQuestion(question.clone()));
+        if let Some(target) = input.get("goBackTo").filter(|v| !v.is_null()) {
+            if question.marks.is_some() {
+                return Err(INVALID);
+            }
+            payload["afterDigests"] = earlier_version(conn, &r, target)?;
+            payload["goBackTo"] = target.clone();
+        }
+        let eid = id("evt")?;
         if !anchors.is_empty() {
             payload["anchors"] = json!(anchors);
         }
@@ -1345,11 +1484,37 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
     .await
 }
 
-fn record_reply(conn: &Connection, r: &mut DecisionRequest, event: &str, body: &str) -> Result<()> {
+fn record_reply(
+    conn: &Connection,
+    r: &mut DecisionRequest,
+    event: &str,
+    body: &str,
+    answers: Option<Vec<core::MarkAnswer>>,
+) -> Result<()> {
     let reply = core::ClarificationReply {
         question_event_id: event.parse().map_err(|_| INVALID)?,
         text: body.into(),
+        mark_answers: answers.filter(|answers| !answers.is_empty()),
     };
+    let index = question_ids(conn, r.identity.request_id.as_str())?
+        .iter()
+        .position(|id| id == event)
+        .ok_or(MISSING)?;
+    let item = r
+        .clarifications
+        .as_mut()
+        .and_then(|items| items.get_mut(index))
+        .ok_or(INTERNAL)?;
+    if item.reply.is_some() {
+        return Err(conflict("not_waiting", r));
+    }
+    let issues = item
+        .question
+        .answer_issues(reply.mark_answers.as_deref().unwrap_or_default());
+    if !issues.is_empty() {
+        return Err(Error::validation(issues));
+    }
+    item.reply = Some(reply.clone());
     if conn.execute(
         "UPDATE clarifications SET reply_json=? WHERE request_id=? AND
             question_event_id=? AND reply_json IS NULL",
@@ -1360,15 +1525,10 @@ fn record_reply(conn: &Connection, r: &mut DecisionRequest, event: &str, body: &
         ],
     )? != 1
     {
-        return Err(MISSING);
+        return Err(INTERNAL);
     }
-    r.clarifications
-        .as_mut()
-        .and_then(|items| items.last_mut())
-        .ok_or(INTERNAL)?
-        .reply = Some(reply);
     r.revision.state = RequestState::Open;
-    r.revision.updated_at = clock()?;
+    r.revision.updated_at = clock()?.max(r.revision.updated_at);
     Ok(())
 }
 
@@ -1396,12 +1556,18 @@ pub(super) fn reply_to(
     if r.revision.state == RequestState::Expired {
         return Err(conflict("expired", &r));
     }
-    if r.revision.state != RequestState::WaitingForReply {
+    let was_waiting = r.revision.state == RequestState::WaitingForReply;
+    if !was_waiting && r.revision.state != RequestState::Open {
         return Err(conflict("not_waiting", &r));
     }
     check_expiry(&r)?;
-    record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
-    save_publication(conn, &r)?;
+    let answers = mark_answers(&input["markAnswers"])?;
+    record_reply(conn, &mut r, &eid, text(&input["text"])?, answers)?;
+    if was_waiting {
+        save_publication(conn, &r)?;
+    } else {
+        save(conn, &r)?;
+    }
     Ok(json!({"request":r}))
 }
 

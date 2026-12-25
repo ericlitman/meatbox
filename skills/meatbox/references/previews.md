@@ -14,10 +14,21 @@ Before asking for approval of a visible UI change, call `context`. The account s
    {"comparisons":[{"name":"Phone","before":"phone-weekly.png","after":"phone-daily.png","changes":"Daily labels expose the June 4 outage. Drafted by example-model."}]}
    ```
 
-4. Discard the draft. Never give its code to whoever builds the change.
+4. Keep the draft until the card is settled. Never give its code to whoever builds the change.
 
 The person can mark the pair and send the marks back. Draft and capture the redraw the same way, then
-[answer the marks](delivery.md#answer-marks).
+[answer the marks](delivery.md#answer-marks). Until the card is answered, cancelled or expired, keep:
+
+- the draft checkout and its thread
+- one saved patch and the image files for each version, named by the digest of its After
+- the capture script
+
+Keep the app that you capture running for about 30 minutes after the last redraw, then stop it. Start
+it again if more marks arrive. Once the card is settled, remove the checkout, branch, patches, images
+and script.
+
+When a scene moves, freeze it. Use the same traffic, people, seed and time in Before and in every
+After, so that only the change differs.
 
 See the [before and after example](examples/create/before_after.json).
 
@@ -33,8 +44,8 @@ t3 thread settle <thread-id>
 
 `--wait` can take several minutes, so allow for that in the command timeout. It exits 0 when the
 draft is done, 1 when the run failed and 2 when it waits for an answer. `configure` prints the model
-that ran. Whether the draft worked or failed, settle the thread and remove its worktree and branch
-once you have the capture.
+that ran. Send each redraw to the same thread. When the draft failed or the card is settled, settle
+the thread and remove its worktree and branch.
 
 Without T3 Code, or when T3 has no default model, make the draft yourself. If the model is off,
 signed out or out of quota, do not switch to another account, provider or model. Use the pinned

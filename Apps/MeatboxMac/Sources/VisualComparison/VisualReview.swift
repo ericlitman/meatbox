@@ -27,7 +27,8 @@ final class VisualReview {
     var inspecting = false
     var tool: AnnotationTool?
     var acceptsMarks = false
-    var outgoing: [ImageMark]?
+    var outgoing: AskBackComposerModel?
+    var versions = ShownVersions()
     private(set) var noteRequests = 0
     var editable = false
     var baseline = false
@@ -71,14 +72,14 @@ final class VisualReview {
     }
 
     var frames: [VisualFrame] {
-        (pair.map { pairFrames($0) } ?? []) + candidateFrames
+        (pair.map { shownFrames($0) } ?? []) + candidateFrames
     }
 
     private var manifestFrames: [VisualFrame] {
         annotations.manifest?.pairs.flatMap { pairFrames($0) } ?? []
     }
 
-    private var candidateFrames: [VisualFrame] {
+    var candidateFrames: [VisualFrame] {
         let paired = Set((annotations.spec.comparisonManifest?.pairs ?? []).flatMap {
             [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
         })
@@ -218,6 +219,7 @@ final class VisualReview {
         if let choice = annotations.selectedChoice, !canSelect(choice) {
             return nil
         }
+        guard versions.earlier == nil else { return nil }
         return annotations.answer(replyText: replyText, attachments: files)
     }
 
@@ -250,7 +252,8 @@ final class VisualReview {
         }
     }
 
-    func prepare(_ visible: [VisualFrame]) async {
+    func prepare(_ displayed: [VisualFrame]) async {
+        let visible = retained(displayed)
         cache.retain(only: Set(visible.compactMap { $0.attachment?.id }),
                      fullResolution: fullResolutionId(in: visible))
         for frame in visible {
@@ -271,7 +274,7 @@ final class VisualReview {
     }
 
     var alignment: ComparisonAlignmentAnalyzer.Alignment {
-        let sizes = frames.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
+        let sizes = newestFrames.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
             guard let attachment = frame.attachment else { return nil }
             if let size = cache.dimensions[attachment.id] {
                 return .init(label: frame.label, widthPx: UInt32(size.width),
@@ -313,7 +316,9 @@ extension VisualReview {
 
     var viewport: DraftViewport {
         var value = DraftViewport()
-        let viewed = frames.indices.contains(viewedIndex) ? frames[viewedIndex] : nil
+        let frames = newestFrames
+        let index = versions.all.count > 1 && isPairFlipMode ? 1 : viewedIndex
+        let viewed = frames.indices.contains(index) ? frames[index] : nil
         value.viewedItemId = savedItemId ?? viewed?.attachment?.id.stringValue
         value.viewedCandidateId = annotations.viewedCandidateId
         value.zoomScale = zoom.scale
@@ -374,7 +379,7 @@ extension VisualReview {
 
     var displayedChoiceIds: [String] {
         if isBeforeAfter {
-            return choices.map(\.id)
+            return versions.earlier == nil ? choices.map(\.id) : []
         }
         var seen: Set<Data> = []
         return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))

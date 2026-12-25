@@ -97,11 +97,14 @@ Keep raw `req_*` IDs and `meatbox://` links out of human-facing text.
 2. Verify the account, thread, owner, event and current revision. Skip retired or handled events.
 3. Answer a clarification with `reply`, or `revise` if options or scope changed. Apply only the
    current answer. Respect refusals, expiry and cancellations.
-4. When the question has `marks`, do what each mark says and suggest anything more. Answer with
-   `revise`, `replyToEventId` and a new pair, or with `reply` when a mark is a question. In
-   `changeSummary`, name any shortcut in the redraw, such as a value or rule that holds only for
-   this picture. MCP `check` takes no `changeSummary`, so add it only to `revise`. See
+4. When the question has `marks`, do what each mark says and suggest anything more in words. Answer
+   with `revise`, `replyToEventId` and a new pair, or with `reply` when a mark is a question. Give
+   one short answer per mark in `markAnswers`, and name any shortcut there, such as a value or rule
+   that holds only for this picture. Keep `changeSummary` to a sentence or two. MCP `check` takes
+   neither field, so add them only to `revise`. See
    [answering marks](references/delivery.md#answer-marks).
+   The person can also [stop waiting](references/delivery.md#stop-waiting) or ask to
+   [go back](references/delivery.md#go-back) to an earlier version.
 5. Run `ack` only after handling. A wake may repeat, so never repeat its effects.
 
 ## More

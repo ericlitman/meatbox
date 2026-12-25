@@ -36,7 +36,7 @@ struct PlatformComparison: View {
             }
             if review.isPairFlipMode {
                 HStack {
-                    if flipping {
+                    if flipping || review.versions.all.count > 1 {
                         BeforeAfterSwitch(review: review)
                     }
                     ZoomControls(zoom: review.zoom, layoutToggle: layoutToggle)
@@ -142,8 +142,10 @@ struct PlatformComparison: View {
 
     @ViewBuilder private func annotationNotes(_ displayed: [VisualFrame]) -> some View {
         let notes = review.edits(displayed) || !review.annotations.marks.isEmpty
+            || review.versions.shown?.exchanges.isEmpty == false
         if notes, !review.inspecting {
             VStack(alignment: .leading, spacing: Self.spacing) {
+                VersionNotes(review: review)
                 NoteEditor(review: review, displayed: displayed)
                 MarkList(review: review)
                 SendMarks(review: review)

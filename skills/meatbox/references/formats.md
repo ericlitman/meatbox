@@ -96,7 +96,9 @@ digest and byte size.
 For `revise`, pass `requestId`, the current `baseRevision` and a complete replacement
 manifest with `changeSummary`, `presentation`, `evidence` and `interaction`. Include
 `expiresAt` and `invalidatedIds` if they still apply. While waiting for clarification,
-pass `replyToEventId` and answer the question in `changeSummary`. Fetch the latest revision
+pass `replyToEventId` and answer the question in `changeSummary`. Answer [marks](#marks) in
+`markAnswers`. An unanswered question still takes a reply after the person stops waiting and the
+request is `open` again. Fetch the latest revision
 after a stale response. A staged revision stays private. Use its new revision and setup
 details to connect the return route. The CLI equivalent is
 `meatbox revise <id> --expected-revision <n> --file update.json [--reply-to-event <id>]`.
@@ -132,7 +134,7 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 | authority | recipientId, publisherId, kind, explicitProjectConfirmed |
 | returnRoute | routeRevision, ownerConsumerId, transport, verifiedConversationLink? |
 | interaction | kind and the fields below |
-| clarifications? | Array of {question, reply?}. Question has requestId, baseRevision, text, [marks?](#marks). Reply has questionEventId, text. |
+| clarifications? | Array of {question, reply?}. Question has requestId, baseRevision, text, [marks?](#marks). Reply has questionEventId, text, [markAnswers?](#marks). |
 | outcome? | Terminal kind. For answered, include eventId, answeredAt and submission. |
 
 IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
@@ -241,7 +243,12 @@ A question about a before/after pair can carry `marks`. Each mark has `number`, 
 Coordinates run from 0 to 1 from the top left of the image as displayed, after EXIF rotation.
 `text` can be empty when there are marks. A question without marks has no `marks` field.
 The server refuses a mark on an image that changed with `outdated_image`, and any other bad mark
-with `invalid_mark`. Blind studies take no marks. See how to
+with `invalid_mark`. Blind studies take no marks.
+
+Answer marks with `markAnswers`, an array of `{number, text}`, in the `revise` manifest or in
+`reply`. Each `number` is a mark that the question sent, at most once. You can leave marks out. The
+server refuses any other number with `unknown_mark`. In `get`, read the answers from the top-level
+`clarifications[].reply.markAnswers`. The copy inside `request` leaves them out. See how to
 [answer marks](delivery.md#answer-marks).
 
 ## HTML briefs

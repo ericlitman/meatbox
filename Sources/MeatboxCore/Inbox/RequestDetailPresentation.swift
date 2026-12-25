@@ -83,6 +83,11 @@ public struct RequestDetailPresentation: Sendable {
         }
     }
 
+    public func visibleText(of reply: ClarificationReply) -> String? {
+        guard let original else { return reply.text }
+        return original.visibleReplyText(reply)
+    }
+
     public func loadOriginal(
         for request: DecisionRequest, drafts: DraftFileStore, transport: HTTPInboxTransport?
     ) async throws -> DecisionRequest {
@@ -209,7 +214,7 @@ private extension PendingSubmission.Operation {
         switch self {
         case let .answer(submission): submission
         case let .correct(correction): correction.submission
-        case .askBack: nil
+        case .askBack, .stopWaiting: nil
         }
     }
 }
@@ -273,10 +278,20 @@ public extension ChoiceSpec {
 }
 
 public extension DecisionRequest {
-    fileprivate func matches(_ source: DecisionRequest, revision: UInt32) -> Bool {
+    internal func hasPublished(_ source: DecisionRequest) -> Bool {
         identity == source.identity && authority.recipientId == source.authority.recipientId
-            && source.revision.revision == revision && source.revision.state != .staged
+            && source.revision.state != .staged
             && authority.publisherId == source.authority.publisherId
+    }
+
+    fileprivate func matches(_ source: DecisionRequest, revision: UInt32) -> Bool {
+        hasPublished(source) && source.revision.revision == revision
+    }
+
+    func visibleReplyText(_ reply: ClarificationReply) -> String? {
+        let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = revision.changeSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text == summary ? nil : reply.text
     }
 
     fileprivate func options(for answer: AnswerPayload?) -> [RequestDetailPresentation.Option] {

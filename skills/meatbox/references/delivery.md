@@ -73,12 +73,36 @@ its `text` can be empty.
 2. Change what the marks say. Suggest anything more in words and leave it undone. Redraw a visible
    UI change by the [preview rules](previews.md#on-show-a-real-after).
 3. Publish the result with `meatbox revise` and `--reply-to-event`, or MCP `revise` with
-   `replyToEventId`. Send a new before/after pair. In `changeSummary`, answer each mark by number
-   and name any shortcut that holds only for this picture.
+   `replyToEventId`. Send a new before/after pair. In `manifest.markAnswers`, give one short answer
+   per mark, by its number, and name in that text any shortcut that holds only for this picture.
+   Keep `changeSummary` to a sentence or two about the whole redraw. The card shows it once at the
+   top and each answer next to its mark.
 4. When a mark is a question and the image stays the same, or you cannot make a new After, use
-   `meatbox reply` instead.
+   `meatbox reply` with `--mark-answer <n>=<text>` for each mark, or MCP `reply` with `markAnswers`.
+
+The server refuses an answer to a mark that was not sent with `unknown_mark`. An older server
+refuses `markAnswers` as an unknown field. Answer the marks in `changeSummary` there.
 
 See the [marks example](examples.md#marks).
+
+### Stop waiting
+
+The person can stop waiting while you work. The request goes back to `open` at the same revision and
+your question stays unanswered. You get no event for it. Finish the redraw and send it with
+`revise` and `replyToEventId` as usual. It becomes the next version, and the card stays open. After
+`stale_revision`, run `get` and send it again on the current revision. If the request is terminal,
+stop. A late redraw never changes a decision.
+
+### Go back
+
+The person can ask for an earlier version. That question has the text `Go back to After 1`, and its
+entry in `clarifications` from `get` has `goBackTo` and `afterDigests`. `goBackTo` is a revision
+number. It can differ from the number in the text, which counts the versions on the card.
+
+1. Apply the patch you saved for the version whose After has a digest in `afterDigests`.
+2. Send the original image files again with `revise` and `replyToEventId`. Never capture them again,
+   because the server compares the digests and refuses other bytes with `wrong_version`.
+3. If you no longer have the version, say so with `reply`.
 
 For an answered choice or response, inspect `outcome.submission.answer.attachments` in
 `meatbox get`. Use `meatbox download --account=<account> --out <directory> -- <request-id>`

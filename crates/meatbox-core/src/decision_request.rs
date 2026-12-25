@@ -20,6 +20,27 @@ pub struct DecisionRequest {
     pub outcome: Option<TerminalOutcome>,
 }
 
+impl DecisionRequest {
+    pub fn after_digests(&self) -> Option<Vec<ContentDigest>> {
+        let InteractionSpec::Choice(spec) = &self.interaction else {
+            return None;
+        };
+        let mut digests: Vec<_> = spec
+            .comparison_manifest
+            .as_ref()?
+            .pairs
+            .iter()
+            .filter_map(|pair| {
+                let after = pair.after_attachment_id.as_ref()?;
+                let image = self.evidence.attachments.iter().find(|a| &a.id == after)?;
+                image.digest().cloned()
+            })
+            .collect();
+        digests.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        (!digests.is_empty()).then_some(digests)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {

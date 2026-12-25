@@ -38,6 +38,9 @@ Give each run or card its own channel, for example one that contains the run ID.
 signal sent between waits for the next wait on the channel. That signal stays
 `transportAccepted` until `meatbox ack`.
 
+The person can [stop waiting](delivery.md#stop-waiting) before you reply. The request is then `open`
+and the question still takes your reply.
+
 A question that already has a reply needs no `ack`. After `reply`, a repeated `ack` is refused
 as superseded.
 

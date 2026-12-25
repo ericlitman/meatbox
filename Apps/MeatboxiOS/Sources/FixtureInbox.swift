@@ -71,7 +71,14 @@ actor FixtureInbox: InboxTransport {
         let payload: EventPayload
         let outcome: TerminalOutcome?
         if case let .askBack(question, _, _) = pending.operation {
-            try recordAskBack(question, for: request)
+            try record(.waitingForReply, asking: question, for: request)
+            payload = .clarificationQuestion(question)
+            outcome = nil
+        } else if case .stopWaiting = pending.operation {
+            let waiting = latest(request)
+            guard let question = waiting.clarifications.last?.question
+            else { throw InboxError.invalidAction("fixture") }
+            try record(.open, for: waiting)
             payload = .clarificationQuestion(question)
             outcome = nil
         } else {
@@ -102,23 +109,37 @@ actor FixtureInbox: InboxTransport {
         ])
     }
 
-    private func recordAskBack(
-        _ question: ClarificationQuestion, for request: DecisionRequest
+    private func latest(_ request: DecisionRequest) -> DecisionRequest {
+        for change in pendingChanges.reversed() {
+            guard case let .supported(changed)? = change.request else { continue }
+            if changed.identity == request.identity {
+                return changed
+            }
+        }
+        return request
+    }
+
+    private func record(
+        _ state: RequestState, asking question: ClarificationQuestion? = nil,
+        for request: DecisionRequest
     ) throws {
         guard case var .object(fields) = try JSONValue(encoding: request),
               case var .object(revision) = fields["revision"]
         else { throw InboxError.invalidAction("fixture") }
         let now = try Timestamp(Date().ISO8601Format())
-        revision["state"] = .string(RequestState.waitingForReply.rawValue)
+        revision["state"] = .string(state.rawValue)
         revision["updatedAt"] = .string(max(now, request.revision.updatedAt).stringValue)
         fields["revision"] = .object(revision)
-        var clarifications: [JSONValue] = if case let .array(existing) = fields["clarifications"] {
-            existing
-        } else {
-            []
+        if let question {
+            var clarifications: [JSONValue] =
+                if case let .array(existing) = fields["clarifications"] {
+                    existing
+                } else {
+                    []
+                }
+            try clarifications.append(.object(["question": JSONValue(encoding: question)]))
+            fields["clarifications"] = .array(clarifications)
         }
-        try clarifications.append(.object(["question": JSONValue(encoding: question)]))
-        fields["clarifications"] = .array(clarifications)
         cursor += 1
         let change: SyncChange = try decodeFields([
             "seq": .number(Decimal(cursor)),

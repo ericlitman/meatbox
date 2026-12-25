@@ -52,6 +52,28 @@ a box stays inside the image. A stale `baseRevision` returns 409 `stale_revision
 marks return 422 `validation_failed`, with `outdated_image` when the digest does not match the
 current image and `invalid_mark` for anything else. Marks belong to the revision they were made on.
 
+The publisher answers a question with `POST /v1/requests/{id}/clarifications/{event}/reply`, or with
+`replyToEventId` on a revision, where `changeSummary` is the reply. Both take optional `markAnswers`,
+an array of `{number, text}`. A number that the question did not send returns 422 `validation_failed`
+with `unknown_mark`. A question takes one reply. A second returns 409 `not_waiting`. Any unanswered
+question of an open or waiting request takes a reply, and the request is `open` afterwards.
+`GET /v1/requests/{id}` returns `markAnswers` in the top-level `clarifications` and leaves them out
+of the copy inside `request`, so that a 0.1.10 CLI can send that copy back in a revision. Sync and the
+revision history keep them in the request.
+
+The same clarifications call takes two owner actions. Both use the caller's idempotency key.
+
+- `{"baseRevision":n,"stopWaiting":true}` opens a waiting request again at the same revision and
+  queues no alert. The question stays unanswered. On an open request that has a question it changes
+  nothing and succeeds. It takes no `text`, `marks`, `anchors` or `goBackTo`. A 0.1.10 server returns
+  409 `not_open`.
+- `goBackTo` with a `text` asks for the After images of an earlier published revision. Another number
+  returns 422 `invalid_version`. The stored question event and the entry in `clarifications` carry
+  `goBackTo` and `afterDigests`, outside `question`. A revision that replies to it must have exactly
+  those After digests. Other images return 422 `wrong_version` with the expected `afterDigests`.
+
+An answer retires the pending events of questions that nobody answered.
+
 Use one idempotency key per logical submission and one event ID per event. Reuse those IDs for
 retries. Only the owner consumer in the event's conversation can acknowledge its event ID.
 Repeated acknowledgements from that owner have no further effect.

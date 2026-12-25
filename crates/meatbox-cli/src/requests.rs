@@ -1,4 +1,5 @@
 use super::*;
+use meatbox_core::MarkAnswer;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -86,6 +87,9 @@ pub enum Command {
         event: EventId,
         #[arg(help = "Response text")]
         text: String,
+        #[arg(long = "mark-answer", value_name = "N=TEXT", value_parser = mark_answer)]
+        #[arg(help = "Answer one mark by its number; repeat for each mark")]
+        mark_answers: Vec<MarkAnswer>,
     },
     #[command(
         about = "Ask the publisher for clarification",
@@ -126,6 +130,19 @@ pub struct Submission {
     choice: Option<String>,
     #[arg(long, help = "Response text")]
     text: Option<String>,
+}
+
+fn mark_answer(raw: &str) -> std::result::Result<MarkAnswer, String> {
+    let (number, text) = raw
+        .split_once('=')
+        .ok_or("use the mark number, then = and the answer")?;
+    Ok(MarkAnswer {
+        number: number
+            .trim()
+            .parse()
+            .map_err(|_| "start with a mark number")?,
+        text: text.into(),
+    })
 }
 
 pub fn get(client: &Client, id: &RequestId) -> Result<Value> {
@@ -185,12 +202,15 @@ impl Command {
                     )
                     .into());
                 }
-                let (replacement, html_warnings) =
+                let (replacement, mark_answers, html_warnings) =
                     submit::revision(client, &file, request, &authoring, html_source)?;
                 let mut body = json!({"requestId":request_id,"baseRevision":expected_revision,
                     "replacement":replacement});
                 if let Some(event) = reply_to_event {
                     body["replyToEventId"] = json!(event);
+                }
+                if let Some(answers) = mark_answers {
+                    body["markAnswers"] = answers;
                 }
                 post(&request_id, "revisions", body)
                     .map(|receipt| submit::with_warnings(receipt, &html_warnings))
@@ -213,11 +233,18 @@ impl Command {
                 request_id,
                 event,
                 text,
-            } => post(
-                &request_id,
-                &format!("clarifications/{}/reply", segment(event.as_str())),
-                json!({"text":text}),
-            ),
+                mark_answers,
+            } => {
+                let mut body = json!({"text":text});
+                if !mark_answers.is_empty() {
+                    body["markAnswers"] = json!(mark_answers);
+                }
+                post(
+                    &request_id,
+                    &format!("clarifications/{}/reply", segment(event.as_str())),
+                    body,
+                )
+            }
             Self::AskBack {
                 request_id,
                 base_revision,

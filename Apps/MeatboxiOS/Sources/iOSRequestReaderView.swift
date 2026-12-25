@@ -217,11 +217,13 @@ extension IOSRequestReaderView {
                 Label("\(verb) \(expiry.date.inboxTimestamp)", systemImage: "clock")
                     .monospacedDigit()
             }
-            ForEach(request.clarifications.indices, id: \.self) { index in
-                let clarification = request.clarifications[index]
+            let clarifications = embeds ? request.clarificationsOutsideVersions :
+                request.clarifications
+            ForEach(clarifications.indices, id: \.self) { index in
+                let clarification = clarifications[index]
                 QuestionLines(question: clarification.question).font(.headline)
-                if let reply = clarification.reply {
-                    Text(reply.text)
+                if let text = clarification.reply.flatMap(request.visibleReplyText) {
+                    Text(text)
                 }
             }
         }

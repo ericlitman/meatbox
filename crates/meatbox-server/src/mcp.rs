@@ -7,6 +7,13 @@ pub(super) fn routes() -> Router<App> {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
 }
 
+fn mark_answers_schema() -> Value {
+    json!({"type":"array",
+        "description":"One short answer per mark, by the mark's number. Name any shortcut you took in that mark's text. A number the person did not send is refused.",
+        "items":{"type":"object","additionalProperties":false,"required":["number","text"],
+            "properties":{"number":{"type":"integer","minimum":1},"text":{"type":"string"}}}})
+}
+
 fn manifest_schema(revision: bool) -> Value {
     let text = json!({"type":"string"});
     let integer = json!({"type":"integer"});
@@ -115,6 +122,7 @@ fn manifest_schema(revision: bool) -> Value {
     if revision {
         properties["changeSummary"] = text;
         properties["invalidatedIds"] = strings;
+        properties["markAnswers"] = mark_answers_schema();
         required.push("changeSummary");
     }
     json!({"type":"object","additionalProperties":false,
@@ -152,7 +160,7 @@ fn tools() -> Vec<Value> {
         ),
         (
             "revise",
-            "Replace the current revision at baseRevision, including attachments staged with prepare_upload. Requires manifest.changeSummary and, when answering a clarification, replyToEventId. Returns advisory warnings.",
+            "Replace the current revision at baseRevision, including attachments staged with prepare_upload. Requires manifest.changeSummary and, when answering a clarification, replyToEventId. Answer marks by number in manifest.markAnswers. A redraw stays welcome after the person stops waiting. Returns advisory warnings.",
             "requestId baseRevision manifest",
             "replyToEventId project",
         ),
@@ -186,9 +194,9 @@ fn tools() -> Vec<Value> {
         ),
         (
             "reply",
-            "Reply to a clarification question.",
+            "Reply to a clarification question. Answer marks by number in markAnswers.",
             "requestId eventId text",
-            "",
+            "markAnswers",
         ),
         (
             "connect_return_route",
@@ -223,6 +231,7 @@ fn tools() -> Vec<Value> {
                         "description":"MIME type such as image/png or text/html."}}}}),
                     "revision" | "baseRevision" => json!({"type":"integer","minimum":1}),
                     "handledElsewhere" => json!({"type":"boolean"}),
+                    "markAnswers" => mark_answers_schema(),
                     _ => json!({"type":"string","minLength":1}),
                 };
             }

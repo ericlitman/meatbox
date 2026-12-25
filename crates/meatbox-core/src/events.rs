@@ -201,6 +201,15 @@ impl From<ImageMark> for MarkFields {
 pub struct ClarificationReply {
     pub question_event_id: EventId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_answers: Option<Vec<MarkAnswer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkAnswer {
+    pub number: u32,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

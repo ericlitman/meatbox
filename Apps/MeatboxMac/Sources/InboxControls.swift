@@ -319,6 +319,7 @@ struct NotSentNotice: View {
         switch code {
         case "outdated_image": "Image changed since you marked it"
         case "stale_revision": "The request changed before this arrived"
+        case "stop_unsupported": "Update the Meatbox server to stop waiting"
         default: code.replacingOccurrences(of: "_", with: " ")
         }
     }

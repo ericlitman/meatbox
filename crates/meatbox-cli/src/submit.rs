@@ -811,6 +811,7 @@ fn validate(data: &Value, at: Timestamp) -> Result<DecisionRequest> {
             "conversationId",
             "changeSummary",
             "invalidatedIds",
+            "markAnswers",
             "expiresAt",
         ] {
             fields.remove(key);
@@ -881,8 +882,9 @@ pub fn revision(
     request: &Value,
     authoring: &Authoring,
     html_source: bool,
-) -> Result<(Value, Vec<QualityWarning>)> {
+) -> Result<(Value, Option<Value>, Vec<QualityWarning>)> {
     let mut data = submission(read(file)?)?;
+    let mark_answers = data.as_object_mut().and_then(|d| d.remove("markAnswers"));
     data["project"] = request["identity"]["projectId"].clone();
     let files = Files::prepare(&mut data, Some(file), authoring, html_source)?;
     let mut replacement = request.clone();
@@ -938,7 +940,7 @@ pub fn revision(
     }
     validate(&replacement, now()?)?;
     files.upload(client, &data)?;
-    Ok((replacement, files.html_warnings))
+    Ok((replacement, mark_answers, files.html_warnings))
 }
 
 impl Command {
