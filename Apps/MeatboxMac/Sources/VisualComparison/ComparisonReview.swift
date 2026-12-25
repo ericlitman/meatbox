@@ -126,7 +126,7 @@ private struct ReviewBody: View {
                 } else {
                     PlatformComparison(review: review,
                                        availablePairHeight: availablePairHeight)
-                    if let earlier = review.versions.earlier {
+                    if let earlier = review.earlierOnScreen {
                         EarlierVersionActions(review: review, version: earlier)
                     } else if review.isBeforeAfter {
                         ForEach(review.choices.indices, id: \.self) { index in
@@ -183,7 +183,7 @@ private struct ReviewBody: View {
         }
         .onPreferenceChange(PairBudgetMeasurements.self) { pairBudget = $0 }
         .onChange(of: pairBudget) {
-            if review.versions.earlier == nil {
+            if review.earlierOnScreen == nil {
                 newestPairBudget = pairBudget
             }
         }

@@ -33,12 +33,12 @@ struct ShownVersions {
 }
 
 extension VisualReview {
+    var earlierOnScreen: ComparisonVersion? {
+        frameIndex == 0 && !sideBySide ? nil : versions.earlier
+    }
+
     func show(_ version: ComparisonVersion) {
         versions.select(version)
-        if versions.earlier != nil {
-            annotations.endNoteEdit()
-            tool = nil
-        }
         showSide(1)
     }
 
