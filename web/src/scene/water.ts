@@ -94,7 +94,7 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     const ball = mesh(scene, crumpledCup(randFloat(0, 6)), paper, [0, 0, 0])
     ball.visible = false
     const shadow = contact(scene, [0, 0.003, 0], 0.2, 0.166, 0)
-    return { ball, shadow }
+    return { ball, shadow, strayed: false, swept: false }
   }
 
   const starters = [
@@ -110,7 +110,8 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     const z = unit.position.z + dz
     const ball = mesh(scene, crumpledCup(angle), ivory, [x, 0.039, z])
     ball.rotation.y = angle
-    return { ball, shadow: contact(scene, [x, 0.003, z], 0.21, 0.16, 0.8) }
+    const shadow = contact(scene, [x, 0.003, z], 0.21, 0.16, 0.8)
+    return { ball, shadow, strayed: false, swept: false }
   })
   const collected: typeof litter = []
 
@@ -118,6 +119,7 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     const index = litter.indexOf(cup)
     if (index < 0) return
     litter.splice(index, 1)
+    cup.strayed = cup.swept = false
     cup.ball.visible = false
     cup.shadow.material.opacity = 0
     collected.push(cup)

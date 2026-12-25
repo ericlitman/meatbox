@@ -10,6 +10,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
     let workspace = MacWorkspace()
     lazy var panel = NotchPanelController(workspace: workspace)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
+    private let aboutWindow = AboutWindow()
     private var restored = false
     private(set) var locked = false
     private var monitor: Any?
@@ -306,9 +307,18 @@ extension MacAppCoordinator {
             panel.dismiss(keyboard: true)
         } else if let sheet = NSApp.keyWindow, sheet.sheetParent != nil {
             sheet.performClose(nil)
+        } else if aboutWindow.isKey {
+            aboutWindow.close()
         } else {
             settingsWindow.close()
         }
+    }
+
+    @objc func about() {
+        if panel.surface.visiting, !panel.surface.detached {
+            panel.dismiss()
+        }
+        aboutWindow.open()
     }
 
     @objc func settings() {

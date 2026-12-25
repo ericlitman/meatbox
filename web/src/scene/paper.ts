@@ -69,9 +69,9 @@ function sheet(parent: T.Group, serial: number, stack: number) {
   const vertices = geometry.attributes.position
   const thickness = box(page, edge, [0, -pitch / 2, 0], [width, pitch * 0.86, length])
   thickness.visible = false
-  const yaw = T.MathUtils.randFloatSpread(0.26)
-  const x = 0.61 + T.MathUtils.randFloatSpread(0.046)
-  const z = 0.035 + T.MathUtils.randFloatSpread(0.038)
+  let yaw = T.MathUtils.randFloatSpread(0.26)
+  let x = 0.61 + T.MathUtils.randFloatSpread(0.046)
+  let z = 0.035 + T.MathUtils.randFloatSpread(0.038)
   const y = pageY + stack * pitch
   const angle = T.MathUtils.randFloatSpread(0.052)
 
@@ -122,6 +122,14 @@ function sheet(parent: T.Group, serial: number, stack: number) {
       page.position.set(x, y, z)
       bend((s) => [0, length / 2 - s])
     }
+  }
+
+  function jostle(dx: number, dz: number, turn: number) {
+    x = T.MathUtils.clamp(x + dx, 0.56, 0.665)
+    z = T.MathUtils.clamp(z + dz, -0.01, 0.075)
+    yaw = T.MathUtils.clamp(yaw + turn, -0.24, 0.24)
+    page.position.set(x, y, z)
+    page.rotation.y = yaw
   }
 
   function slide(t: number) {
@@ -176,7 +184,23 @@ function sheet(parent: T.Group, serial: number, stack: number) {
     map.dispose()
   }
 
-  return { page, feed, slide, file, imprint, dispose, x, y, z, angle }
+  return {
+    page,
+    feed,
+    jostle,
+    slide,
+    file,
+    imprint,
+    dispose,
+    get x() {
+      return x
+    },
+    y,
+    get z() {
+      return z
+    },
+    angle,
+  }
 }
 
 export type Sheet = ReturnType<typeof sheet>
@@ -224,6 +248,12 @@ export function createPaperFeed(desk: T.Group) {
       rapid += count
       pending += count
       update(0, false)
+    },
+    jostle(dx: number, dz: number, turn: number) {
+      stack.forEach((sheet, i) => {
+        const loose = (i + 1) / stack.length
+        sheet.jostle(dx * loose, dz * loose, turn * loose * (i % 2 ? -1 : 1))
+      })
     },
     holdFeed() {
       collecting = true

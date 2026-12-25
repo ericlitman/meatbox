@@ -143,11 +143,11 @@ function eye(head: T.Group, side: number, name: string) {
     0.004,
   )
   const eye = joint(socket, name + 'Eye', [0, 0, 0.008])
-  oval(eye, material(0xe2dbcd), [0, 0, 0], [0.039, 0.029, 0.022])
+  const white = oval(eye, material(0xe2dbcd), [0, 0, 0], [0.039, 0.029, 0.022])
   const pupil = joint(eye, 'pupil')
   oval(pupil, hair, [-side * 0.004, -0.007, 0.02], [0.015, 0.016, 0.006])
   oval(pupil, charcoal, [-side * 0.004, -0.007, 0.024], [0.009, 0.01, 0.004])
-  oval(pupil, shirt, [-side * 0.004 - 0.004, -0.003, 0.028], [0.003, 0.003, 0.002])
+  const glint = oval(pupil, shirt, [-side * 0.004 - 0.004, -0.003, 0.028], [0.003, 0.003, 0.002])
   const lid = joint(socket, name + 'Eyelid', [0, 0, 0.008])
   mesh(
     lid,
@@ -177,7 +177,7 @@ function eye(head: T.Group, side: number, name: string) {
     ],
     0.009,
   )
-  return { eye, lid, pupil, brow }
+  return { eye, lid, pupil, brow, white, glint }
 }
 
 export function face(neck: T.Group, style = hairstyle) {

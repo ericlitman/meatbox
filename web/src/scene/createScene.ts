@@ -10,9 +10,26 @@ import { createCharacter } from './character'
 import { createDesk } from './desk'
 import { createProps } from './props'
 import { createPointOfView } from './pointOfView'
+import { createQuake } from './quake'
 import { createRoom } from './room'
 
 type Soundscape = ReturnType<typeof createSoundscape>
+type Behaviors = ReturnType<typeof createBehaviors>
+
+export type Office = {
+  scene: T.Scene
+  renderer: T.WebGLRenderer
+  worker: ReturnType<typeof createCharacter>
+  desk: T.Group
+  staring(): boolean
+  triggerVisitor: Behaviors['triggerVisitor']
+}
+export type Panel = {
+  frame(camera: T.PerspectiveCamera): void
+  update(dt: number): void
+  draw(time: number): void
+  lightsOn(): void
+}
 
 declare global {
   interface Window {
@@ -46,13 +63,18 @@ declare global {
       getPuddleOpacity(): number
       spawnPapers(count: number): void
       setClock(minute: 19 | 20, second: number): void
+      shove(ax: number, az: number): void
       advance(seconds: number): void
       resume(): void
     }
   }
 }
 
-export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
+export function createScene(
+  canvas: HTMLCanvasElement,
+  audio: Soundscape,
+  createPanel?: (office: Office) => Panel,
+) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true })
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
@@ -68,11 +90,22 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const clock = createClock(props)
   const papers = createPaperFeed(desk.desk)
   const ritual = createRitual(desk, papers)
-  const director = createBehaviors(scene, camera, worker, desk, props, papers, ritual, fixture)
+  const director = createBehaviors(
+    scene, camera, worker, desk, props, papers, ritual, fixture, !!createPanel,
+  )
   onCue((cue) => audio.play(cue, director.active()))
+  const quake = createQuake(camera, worker, desk, props, papers, director, ritual.pose)
   const actor = createPerformance(worker, dim)
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const pov = createPointOfView(canvas, camera, worker, motion, render)
+  const panel = createPanel?.({
+    scene,
+    renderer,
+    worker,
+    desk: desk.desk,
+    staring: () => director.active() === 'cameraStare',
+    triggerVisitor: director.triggerVisitor,
+  })
   const dt = 1 / 120
   let frames = 0
   let remainder = 0
@@ -87,21 +120,30 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
     for (let i = 0; i < steps; i++) {
       frames++
       clock.update(dt)
-      papers.update(dt, director.active() !== 'foreheadDesk')
-      ritual.update(dt, director.schedule(dt, motion.matches), director.takeBreak)
+      papers.update(dt, director.active() !== 'foreheadDesk' && (!panel || papers.roomForBurst()))
+      const episode = director.schedule(dt, motion.matches)
+      ritual.update(quake.interrupts() ? 0 : dt, episode, director.takeBreak)
       director.updateWreckage(dt)
+      quake.update(dt)
       pov.update(dt)
       actor.update(frames * dt, ritual.phase())
+      panel?.update(dt)
     }
+  }
+
+  function simulateUntil(phase: string) {
+    while (ritual.phase() !== phase) simulate(dt)
   }
 
   function render() {
     ritual.draw()
-    actor.draw(ritual.pose, frames * dt, ritual.phase(), motion.matches)
+    actor.draw(quake.seat(), frames * dt, ritual.phase(), motion.matches)
     worker.speak(getSpeechLevel())
     director.draw(frames * dt)
+    quake.draw()
     actor.startle(pov.startleAge())
     pov.draw()
+    panel?.draw(frames * dt)
     renderer.render(scene, pov.camera)
   }
 
@@ -128,6 +170,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
     )
     camera.position.set(2.18, 1.56, 4.88)
     camera.lookAt(0, camera.position.y, 0)
+    panel?.frame(camera)
     camera.updateProjectionMatrix()
     renderer.setPixelRatio(window.devicePixelRatio)
     renderer.setSize(width, height, false)
@@ -142,12 +185,11 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   }
   function playback() {
     previous = 0
+    if (panel && motion.matches) simulateUntil('eyeContact')
     const paused = (import.meta.env.DEV && manual) || document.hidden || motion.matches
     renderer.setAnimationLoop(paused ? null : play)
     if (paused) render()
   }
-  document.addEventListener('visibilitychange', playback)
-  motion.addEventListener('change', playback)
   if (import.meta.env.DEV) {
     window.__meatbox = {
       getCameraMode: pov.getCameraMode,
@@ -183,6 +225,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
         clock.setClock(minute, second)
         render()
       },
+      shove: quake.shove,
       advance(seconds) {
         if (!Number.isFinite(seconds) || seconds < 0) return
         manual = true
@@ -195,14 +238,38 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       },
     }
   }
-  if (motion.matches) {
+  if (panel) {
+    simulateUntil('chairForward')
+    simulateUntil('carryStamp')
+    simulate(0.5)
+  } else if (motion.matches) {
     simulate(1.78)
     clock.setClock(20, 48)
   }
-  resize()
-  playback()
-  const observer = new ResizeObserver(resize)
-  observer.observe(canvas)
-  canvas.addEventListener('webglcontextrestored', render)
-  return { scene, camera: pov.camera, worker, props, desk, render }
+  function followScale() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener(
+      'change',
+      () => {
+        resize()
+        followScale()
+      },
+      { once: true },
+    )
+  }
+  function start() {
+    resize()
+    followScale()
+    playback()
+    document.addEventListener('visibilitychange', playback)
+    motion.addEventListener('change', playback)
+    new ResizeObserver(resize).observe(canvas)
+    canvas.addEventListener('webglcontextrestored', render)
+  }
+  if (panel) {
+    void renderer.compileAsync(scene, camera).then(() => {
+      panel.lightsOn()
+      start()
+    })
+  } else start()
+  return { scene, camera: pov.camera, worker, props, desk, render, shove: quake.shove }
 }

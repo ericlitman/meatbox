@@ -1,4 +1,5 @@
 export type Cue =
+  | 'lightsOut'
   | 'bulbFlicker'
   | 'bulbPop'
   | 'bulbRestore'
