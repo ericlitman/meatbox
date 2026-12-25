@@ -267,3 +267,26 @@ struct ReceiptFooterBar: View {
         }
     }
 }
+
+struct StopWaitingButton: View {
+    let store: InboxStore
+    let request: DecisionRequest
+    @State private var problem: String?
+
+    var body: some View {
+        let id = request.identity.requestId
+        Button("Stop waiting") {
+            Task {
+                do {
+                    try await store.perform { try await $0.stopWaiting(for: request) }
+                    problem = nil
+                } catch { problem = error.localizedDescription }
+            }
+        }
+        .buttonStyle(ReaderButton(height: Appearance.target))
+        .disabled(store.cache.journal.contains { $0.requestId == id })
+        if let problem {
+            Text(problem)
+        }
+    }
+}

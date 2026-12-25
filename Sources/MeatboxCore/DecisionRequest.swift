@@ -70,7 +70,7 @@ public struct Evidence: Codable, Equatable, Sendable {
 }
 
 public struct Attachment: Codable, Equatable, Sendable {
-    public let id: AttachmentId
+    public internal(set) var id: AttachmentId
     public let mediaType: String
     public let label: String?
     public let accessibleDescription: String

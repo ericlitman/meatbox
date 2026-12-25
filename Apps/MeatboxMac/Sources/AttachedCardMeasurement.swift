@@ -44,7 +44,7 @@ struct AttachedCardMeasurement: View {
                     supplementary(card)
                     controls(card)
                     ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
-                    ClarificationList(request: card.request)
+                    ClarificationList(request: card.request, comparing: true)
                     DecisionBackground(request: card.request)
                 } else {
                     receipt

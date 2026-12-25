@@ -320,7 +320,7 @@ private extension PendingSubmission {
     func answers(_ id: RequestId) -> Bool {
         switch operation {
         case .answer, .correct: requestId == id
-        case .askBack: false
+        case .askBack, .stopWaiting: false
         }
     }
 }

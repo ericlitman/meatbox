@@ -29,7 +29,8 @@ extension VisualReview {
     }
 
     func pairFrames(_ pair: ComparisonPair) -> [VisualFrame] {
-        [frame("Before", id: pair.beforeAttachmentId), frame("After", id: pair.afterAttachmentId)]
+        [frame("Before", id: pair.beforeAttachmentId),
+         frame(versions.newestLabel, id: pair.afterAttachmentId)]
     }
 
     func present(_ pair: ComparisonPair?) {
@@ -44,8 +45,16 @@ extension VisualReview {
         }
     }
 
+    var offersPins: Bool {
+        editable && newestFrames.contains { !$0.sources.isEmpty }
+    }
+
+    var offersMarks: Bool {
+        acceptsMarks && editable && newestFrames.contains(where: takesMarks)
+    }
+
     var canMark: Bool {
-        acceptsMarks && editable && frames.contains(where: takesMarks)
+        offersMarks && versions.earlier == nil
     }
 
     func takesMarks(_ frame: VisualFrame) -> Bool {
@@ -53,7 +62,8 @@ extension VisualReview {
     }
 
     func marks(on frame: VisualFrame) -> [ImageMark] {
-        guard let id = frame.attachment?.id, let media = frame.media else { return [] }
+        guard versions.earlier == nil, let id = frame.attachment?.id, let media = frame.media
+        else { return [] }
         return annotations.marks(for: id, digest: media.digest)
     }
 
@@ -67,6 +77,7 @@ extension VisualReview {
     func focus(mark: ImageMark) {
         guard let owner = annotations.manifest?.pairs.first(where: { $0.shows(mark.attachmentId) })
         else { return }
+        versions.selectNewest()
         if annotations.manifest?.visiblePairs.contains(owner) == false {
             annotations.manifest?.showingAll = true
         }

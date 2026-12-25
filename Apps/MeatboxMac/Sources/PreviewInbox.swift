@@ -73,6 +73,11 @@ struct PreviewInbox: InboxTransport {
             else { throw ContractError.invalid("question") }
             fields["kind"] = .string("clarificationQuestion")
             envelope["payload"] = .object(fields)
+        case let .stopWaiting(id, revision, _):
+            envelope["payload"] = try .object([
+                "kind": .string("clarificationQuestion"), "text": .string(""),
+                "requestId": JSONValue(encoding: id), "baseRevision": .number(Decimal(revision)),
+            ])
         case .answer, .correct:
             let submission: AnswerSubmission
             if case let .correct(value) = pending.operation {

@@ -684,6 +684,7 @@ fn clarification_reply_binds_to_its_question() {
         EventPayload::ClarificationReply(ClarificationReply {
             question_event_id: id("q1"),
             text: "reply".into(),
+            mark_answers: None,
         }),
     )
     .event;
@@ -1066,6 +1067,7 @@ fn clarification_reply_refuses_a_question_from_another_account() {
         EventPayload::ClarificationReply(ClarificationReply {
             question_event_id: id("q1"),
             text: "reply".into(),
+            mark_answers: None,
         }),
     );
     assert_eq!(

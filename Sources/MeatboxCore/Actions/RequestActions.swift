@@ -84,15 +84,20 @@ public extension AnswerPayload {
     }
 }
 
-public struct AskBackComposerModel: Sendable {
+public struct AskBackComposerModel: Equatable, Sendable {
     public var text: String
     public var anchors: [AttachmentId]
     public var marks: [ImageMark]
+    public var goBackTo: UInt32?
 
-    public init(text: String, anchors: [AttachmentId] = [], marks: [ImageMark] = []) {
+    public init(
+        text: String, anchors: [AttachmentId] = [], marks: [ImageMark] = [],
+        goBackTo: UInt32? = nil
+    ) {
         self.text = text
         self.anchors = anchors
         self.marks = marks
+        self.goBackTo = goBackTo
     }
 
     public func preview(for request: DecisionRequest) throws -> [Attachment] {
@@ -252,8 +257,23 @@ public struct InboxActionController: Sendable {
         let question = ClarificationQuestion(requestId: request.identity.requestId,
                                              baseRevision: request.revision.revision,
                                              text: message.text, marks: message.marks)
-        let pending = try PendingSubmission(operation: .askBack(question, message.anchors,
-                                                                IdempotencyKey(UUID().uuidString)))
+        let key = try IdempotencyKey(UUID().uuidString)
+        let pending = PendingSubmission(operation: .askBack(question, message.anchors, key),
+                                        goBackTo: message.goBackTo)
+        try await engine.enqueue(pending, request: request)
+    }
+
+    public func stopWaiting(for request: DecisionRequest) async throws {
+        guard request.revision.state == .waitingForReply,
+              request.revision.expiresAt.map({ $0.date > Date() }) != false,
+              ContractCompatibility.checkWriteSupport(request).isEmpty
+        else {
+            throw InboxError.invalidAction("stop waiting")
+        }
+        let pending = try PendingSubmission(operation: .stopWaiting(
+            request.identity.requestId, request.revision.revision,
+            IdempotencyKey(UUID().uuidString)
+        ))
         try await engine.enqueue(pending, request: request)
     }
 

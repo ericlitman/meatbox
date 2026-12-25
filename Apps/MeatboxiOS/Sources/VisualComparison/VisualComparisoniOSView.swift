@@ -44,6 +44,7 @@ struct PlatformComparison: View {
             }
             FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
             if !review.inspecting {
+                VersionNotes(review: review)
                 NoteEditor(review: review, displayed: [frame])
                 MarkList(review: review)
                 SendMarks(review: review)

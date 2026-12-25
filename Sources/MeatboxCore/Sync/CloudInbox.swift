@@ -191,7 +191,8 @@ public extension CloudInbox {
                 _ = try await submit(pending)
                 replies[record.recordID] = CloudAnswerReply(code: nil)
             } catch {
-                guard let (code, _) = SyncEngine.permanentRejection(error) else {
+                guard let (code, _) = SyncEngine.permanentRejection(error, of: pending)
+                else {
                     CloudKitAlerts.log.error("Delivering an answer failed: \(error)")
                     continue
                 }

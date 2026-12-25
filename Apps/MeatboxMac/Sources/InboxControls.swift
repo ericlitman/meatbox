@@ -319,6 +319,7 @@ struct NotSentNotice: View {
         switch code {
         case "outdated_image": "Image changed since you marked it"
         case "stale_revision": "The request changed before this arrived"
+        case "stop_unsupported": "Update the Meatbox server to stop waiting"
         default: code.replacingOccurrences(of: "_", with: " ")
         }
     }
@@ -330,6 +331,14 @@ struct QuestionLines: View {
     var body: some View {
         let lines = question.lines
         ForEach(lines.indices, id: \.self) { Text(lines[$0]).fontWeight(.medium) }
+    }
+}
+
+struct ReplyLines: View {
+    let lines: [String]
+
+    var body: some View {
+        ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
     }
 }
 

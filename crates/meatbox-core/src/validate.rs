@@ -715,6 +715,42 @@ impl DecisionRequest {
     }
 }
 
+impl ClarificationQuestion {
+    pub fn answer_issues(&self, answers: &[MarkAnswer]) -> Issues {
+        let mut issues = vec![];
+        let mut numbers = HashSet::new();
+        for (i, answer) in answers.iter().enumerate() {
+            let sent = self
+                .marks
+                .iter()
+                .flatten()
+                .any(|mark| mark.number == answer.number);
+            check(
+                &mut issues,
+                sent,
+                "unknown_mark",
+                format!("/markAnswers/{i}/number"),
+                "Answer a mark number that this question sent.",
+            );
+            check(
+                &mut issues,
+                answer.number > 0 && numbers.insert(answer.number),
+                "invalid_mark_answer",
+                format!("/markAnswers/{i}/number"),
+                "Answer each mark once, by its number.",
+            );
+            check(
+                &mut issues,
+                !answer.text.trim().is_empty(),
+                "invalid_mark_answer",
+                format!("/markAnswers/{i}/text"),
+                "Say what you did for the mark.",
+            );
+        }
+        issues
+    }
+}
+
 impl ComparisonManifest {
     fn image_ids(&self) -> impl Iterator<Item = &AttachmentId> {
         self.pairs
@@ -880,6 +916,53 @@ mod tests {
             let issues = request.mark_issues(&decoded);
             let found: Vec<_> = issues.iter().map(|i| (i.code, i.path.as_str())).collect();
             assert_eq!(found, want, "{marks}");
+        }
+
+        let question = |marks| ClarificationQuestion {
+            request_id: card.identity.request_id.clone(),
+            base_revision: 1,
+            text: String::new(),
+            marks,
+        };
+        let sent = question(Some(decode_write(&json!([first, area])).unwrap()));
+        let unmarked = question(None);
+        let reply = |number: u32, text: &str| json!({"number":number,"text":text});
+        let number = "/markAnswers/0/number";
+        for (question, answers, want) in [
+            (&sent, json!([reply(1, "Done"), reply(2, "Done")]), vec![]),
+            (&sent, json!([reply(2, "Done")]), vec![]),
+            (&sent, json!([]), vec![]),
+            (
+                &sent,
+                json!([reply(9, "n")]),
+                vec![("unknown_mark", number)],
+            ),
+            (&unmarked, json!([]), vec![]),
+            (
+                &unmarked,
+                json!([reply(1, "n")]),
+                vec![("unknown_mark", number)],
+            ),
+            (
+                &sent,
+                json!([reply(1, "n"), reply(1, "n")]),
+                vec![("invalid_mark_answer", "/markAnswers/1/number")],
+            ),
+            (
+                &sent,
+                json!([reply(0, "n")]),
+                vec![("unknown_mark", number), ("invalid_mark_answer", number)],
+            ),
+            (
+                &sent,
+                json!([reply(1, " \n")]),
+                vec![("invalid_mark_answer", "/markAnswers/0/text")],
+            ),
+        ] {
+            let decoded: Vec<MarkAnswer> = decode_write(&answers).unwrap();
+            let issues = question.answer_issues(&decoded);
+            let found: Vec<_> = issues.iter().map(|i| (i.code, i.path.as_str())).collect();
+            assert_eq!(found, want, "{answers}");
         }
     }
 }

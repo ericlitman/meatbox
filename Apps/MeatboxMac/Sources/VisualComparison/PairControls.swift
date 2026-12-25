@@ -113,18 +113,40 @@ struct BeforeAfterSwitch: View {
     @FocusState private var focusedSide: Int?
 
     var body: some View {
+        if review.versions.all.count > 1 {
+            ViewThatFits(in: .horizontal) {
+                sides
+                ScrollView(.horizontal) { sides }
+                    .scrollIndicators(.hidden)
+                    .defaultScrollAnchor(.trailing)
+            }
+        } else {
+            sides
+        }
+    }
+
+    private var sides: some View {
         HStack(spacing: 4) {
-            side("Before", 0)
-            side("After", 1)
+            side("Before", 0, selected: review.frameIndex == 0) { review.showSide(0) }
+            if review.versions.all.count > 1 {
+                ForEach(review.versions.all, id: \.number) { version in
+                    let shown = review.versions.shown == version
+                    side(version.label, version.number,
+                         selected: review.frameIndex == 1 && shown) { review.show(version) }
+                }
+            } else {
+                side("After", 1, selected: review.frameIndex == 1) { review.showSide(1) }
+            }
         }
         .padding(4).background(.quaternary, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Before or after")
     }
 
-    private func side(_ title: String, _ index: Int) -> some View {
-        let selected = review.frameIndex == index
-        return Button { review.showSide(index) } label: {
+    private func side(
+        _ title: String, _ index: Int, selected: Bool, show: @escaping () -> Void
+    ) -> some View {
+        Button(action: show) {
             Text(title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(ReaderButton(

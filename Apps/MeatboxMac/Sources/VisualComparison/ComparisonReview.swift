@@ -30,7 +30,8 @@ struct ComparisonReview: View {
     var offer: (AnswerPayload?) -> Void = { _ in }
     var order: ([String]) -> Void = { _ in }
     var receipt = false
-    var sendMarks: (@MainActor ([ImageMark]) -> Void)?
+    var transport: HTTPInboxTransport?
+    var ask: (@MainActor (AskBackComposerModel) -> Void)?
 
     private var annotations: VisualAnnotationStore? {
         guard var annotations = VisualAnnotationStore(request: request) else { return nil }
@@ -49,7 +50,7 @@ struct ComparisonReview: View {
                        writable: writable, draft: draft, save: save, viewport: $viewport,
                        replyText: replyText, replyAttachments: replyAttachments,
                        offer: offer, order: order, receipt: receipt,
-                       sendMarks: sendMarks)
+                       transport: transport, ask: ask)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -66,13 +67,18 @@ private struct ReviewBody: View {
     let replyText: String?
     let replyAttachments: [ReplyAttachment]
     let receipt: Bool
-    let sendMarks: (@MainActor ([ImageMark]) -> Void)?
+    let transport: HTTPInboxTransport?
+    let ask: (@MainActor (AskBackComposerModel) -> Void)?
     let offer: (AnswerPayload?) -> Void
     let order: ([String]) -> Void
     @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     @State private var review: VisualReview
     @State private var now = Date()
     @State private var pairBudget = PairBudgetMeasurements.Value()
+    @State private var newestPairBudget = PairBudgetMeasurements.Value()
+    @State private var history: [DecisionRequest] = []
+    @State private var historyFailed = false
+    @State private var historyAttempt = 0
     @Environment(\.readerHeight) private var readerHeight
 
     init(
@@ -82,7 +88,8 @@ private struct ReviewBody: View {
         replyText: String?, replyAttachments: [ReplyAttachment],
         offer: @escaping (AnswerPayload?) -> Void,
         order: @escaping ([String]) -> Void, receipt: Bool,
-        sendMarks: (@MainActor ([ImageMark]) -> Void)?
+        transport: HTTPInboxTransport?,
+        ask: (@MainActor (AskBackComposerModel) -> Void)?
     ) {
         self.request = request
         self.writable = writable
@@ -94,7 +101,8 @@ private struct ReviewBody: View {
         self.offer = offer
         self.order = order
         self.receipt = receipt
-        self.sendMarks = sendMarks
+        self.transport = transport
+        self.ask = ask
         _review = State(initialValue: VisualReview(annotations: annotations,
                                                    attachments: attachments,
                                                    viewport: viewport.wrappedValue))
@@ -106,13 +114,21 @@ private struct ReviewBody: View {
                 ManifestInspector(review: review, showCaption: receipt)
             }
             alignment.font(Appearance.metadata)
+            if historyFailed {
+                HStack {
+                    Label("Earlier versions unavailable", systemImage: "exclamationmark.triangle")
+                    Button("Retry") { historyAttempt += 1 }
+                }
+            }
             if !review.frames.isEmpty {
                 if receipt {
                     receiptEvidence
                 } else {
                     PlatformComparison(review: review,
                                        availablePairHeight: availablePairHeight)
-                    if review.isBeforeAfter {
+                    if let earlier = review.versions.earlier {
+                        EarlierVersionActions(review: review, version: earlier)
+                    } else if review.isBeforeAfter {
                         ForEach(review.choices.indices, id: \.self) { index in
                             choiceOption(at: index)
                         }
@@ -140,16 +156,16 @@ private struct ReviewBody: View {
             }
         }
         .onChange(of: editable, initial: true) { review.editable = editable }
-        .onChange(of: sendMarks != nil, initial: true) { _, accepts in
+        .onChange(of: ask != nil, initial: true) { _, accepts in
             review.acceptsMarks = accepts
             if !accepts {
                 review.tool = nil
             }
         }
-        .onChange(of: review.outgoing) { _, marks in
-            guard let marks else { return }
+        .onChange(of: review.outgoing) { _, message in
+            guard let message else { return }
             review.outgoing = nil
-            sendMarks?(marks)
+            ask?(message)
         }
         .onChange(of: offered.flatMap { try? $0.canonicalBytes() }, initial: true) {
             offer(offered)
@@ -166,6 +182,11 @@ private struct ReviewBody: View {
             review.annotations.restore(draft)
         }
         .onPreferenceChange(PairBudgetMeasurements.self) { pairBudget = $0 }
+        .onChange(of: pairBudget) {
+            if review.versions.earlier == nil {
+                newestPairBudget = pairBudget
+            }
+        }
         .task(id: request.revision.expiresAt) {
             now = Date()
             guard let deadline = request.revision.expiresAt?.date else { return }
@@ -182,15 +203,38 @@ private struct ReviewBody: View {
                 annotations.revise(request)
                 review = VisualReview(annotations: annotations, attachments: review.attachments)
                 review.editable = editable
-                review.acceptsMarks = sendMarks != nil
+                review.acceptsMarks = ask != nil
             }
             if !review.accepts(request) {
                 review.annotations.endNoteEdit()
             }
+            review.versions.load(request.versions(from: history))
         }
+        .task(id: HistoryKey(request: request, attempt: historyAttempt)) { await loadHistory() }
         .task(id: heavyAttachmentsReady ? request : nil) {
             guard heavyAttachmentsReady else { return }
             await review.verify()
+        }
+    }
+
+    private struct HistoryKey: Equatable {
+        let request: DecisionRequest
+        let attempt: Int
+    }
+
+    private func loadHistory() async {
+        guard review.isBeforeAfter, request.revision.revision > 1 else { return }
+        do {
+            guard let transport else { throw URLError(.notConnectedToInternet) }
+            let loaded = try await transport.revisions(request.identity.requestId)
+            guard !Task.isCancelled else { return }
+            history = loaded
+            historyFailed = false
+            review.versions.load(request.versions(from: loaded))
+        } catch {
+            if !Task.isCancelled {
+                historyFailed = true
+            }
         }
     }
 
@@ -212,8 +256,8 @@ private struct ReviewBody: View {
     }
 
     private var availablePairHeight: CGFloat? {
-        let reserved = pairBudget.firstOptionMaxY - pairBudget.imageHeight
-            - pairBudget.notesHeight
+        let reserved = newestPairBudget.firstOptionMaxY - newestPairBudget.imageHeight
+            - newestPairBudget.notesHeight
         guard readerHeight > 0, reserved > 0 else { return nil }
         return readerHeight - reserved
     }
@@ -277,6 +321,10 @@ extension ReviewBody {
                         .background(.regularMaterial, in: Circle()).clipShape(.circle)
                     }.padding(8)
                 }
+            if flips, review.versions.all.count > 1 {
+                BeforeAfterSwitch(review: review)
+            }
+            VersionNotes(review: review)
             CandidatePicker(review: review, frame: lead)
             if review.chosen(lead) {
                 Label("Your choice · \(lead.label)", systemImage: "checkmark.circle.fill")

@@ -129,13 +129,15 @@ struct ReceiptContent<EvidenceView: View>: View {
     }
 
     private func history(_ detail: RequestDetailPresentation) -> some View {
-        ForEach(detail.history.indices, id: \.self) { index in
-            let item = detail.history[index]
+        let compared = files != nil && detail.original != nil
+        let history = compared ? request.clarificationsOutsideVersions : detail.history
+        return ForEach(history.indices, id: \.self) { index in
+            let item = history[index]
             if item.reply != nil || detail.status != .reply {
                 VStack(alignment: .leading, spacing: 8) {
                     QuestionLines(question: item.question)
                     if let reply = item.reply {
-                        Text(reply.text)
+                        ReplyLines(lines: detail.replyLines(reply))
                     }
                 }
             }
@@ -171,7 +173,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                 }
                 ComparisonReview(request: original, attachments: files, writable: false,
                                  draft: draft, save: { _ in }, viewport: .constant(DraftViewport()),
-                                 receipt: true)
+                                 receipt: true, transport: transport)
             }
             ChoiceEvidenceSection(layout: card.evidence) {
                 evidence(original, $0)
@@ -270,6 +272,9 @@ extension ReceiptContent {
                 checkAgain
             }
             ReceiptFacts(detail: detail, files: self.files)
+            if detail.status == .reply {
+                StopWaitingButton(store: store, request: request)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

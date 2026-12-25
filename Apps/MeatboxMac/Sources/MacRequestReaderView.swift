@@ -172,7 +172,7 @@ struct MacRequestReaderView: View {
                     ChoiceEvidenceSection(layout: layout) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
-                    ClarificationList(request: request)
+                    ClarificationList(request: request, comparing: workspace.media != nil)
                 }
                 if inFlow, bar.hasContent {
                     ReaderDivider()
@@ -274,7 +274,8 @@ extension MacRequestReaderView {
                                  replyText: editor.review.document.replyText,
                                  replyAttachments: editor.review.document.replyAttachments,
                                  offer: offer, order: { editor.review.choiceOrder = $0 },
-                                 sendMarks: !editor.writable || correcting ? nil : send)
+                                 transport: workspace.transport,
+                                 ask: !editor.writable || correcting ? nil : ask)
             }
             UnifiedNoteField(text: editor.replyText, spec: spec).decisionBoundary()
                 .disabled(!editor.writable)
@@ -299,11 +300,9 @@ extension MacRequestReaderView {
         }
     }
 
-    private func send(_ marks: [ImageMark]) {
+    private func ask(_ message: AskBackComposerModel) {
         let target = request
-        editor.perform {
-            try await $0.askBack(AskBackComposerModel(text: "", marks: marks), for: target)
-        }
+        editor.perform { try await $0.askBack(message, for: target) }
     }
 
     @ViewBuilder private func study(
@@ -342,15 +341,18 @@ extension MacRequestReaderView {
 
 struct ClarificationList: View {
     let request: DecisionRequest
+    let comparing: Bool
 
     var body: some View {
-        ForEach(request.clarifications.indices, id: \.self) { index in
-            let exchange = request.clarifications[index]
+        let clarifications = comparing ? request.clarificationsOutsideVersions :
+            request.clarifications
+        ForEach(clarifications.indices, id: \.self) { index in
+            let exchange = clarifications[index]
             Divider()
             QuestionLines(question: exchange.question)
             if let reply = exchange.reply {
-                Text(reply.text)
-            } else {
+                ReplyLines(lines: request.replyLines(reply))
+            } else if request.awaitsReply(to: exchange) {
                 Label("Waiting for reply", systemImage: "clock")
             }
         }

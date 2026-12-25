@@ -21,7 +21,7 @@ extension IOSRequestReaderView {
                                  viewport: draft.position, replyText: draft.document.replyText,
                                  replyAttachments: draft.document.replyAttachments,
                                  offer: { draft.comparisonAnswer = $0 },
-                                 sendMarks: !editable || correcting ? nil : send)
+                                 transport: transport, ask: !editable || correcting ? nil : ask)
             }
         case .permission: permission
         case let .subset(spec):
@@ -56,9 +56,9 @@ extension IOSRequestReaderView {
         }
     }
 
-    private func send(_ marks: [ImageMark]) {
+    private func ask(_ message: AskBackComposerModel) {
         let target = request
-        perform { try await $0.askBack(AskBackComposerModel(text: "", marks: marks), for: target) }
+        perform { try await $0.askBack(message, for: target) }
     }
 
     @ViewBuilder private var study: some View {
