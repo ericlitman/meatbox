@@ -2,13 +2,15 @@ import WebKit
 
 @MainActor
 final class AboutRoom: NSObject {
-    private let appeared: () -> Void
+    static let lightsOut = Duration.milliseconds(900)
+
+    private let show: (Bool) -> Void
     private let visit: (URL) -> Void
     private var admitted = false
     private(set) var loaded = false
 
-    init(appeared: @escaping () -> Void, visit: @escaping (URL) -> Void) {
-        self.appeared = appeared
+    init(show: @escaping (Bool) -> Void, visit: @escaping (URL) -> Void) {
+        self.show = show
         self.visit = visit
     }
 
@@ -33,6 +35,7 @@ final class AboutRoom: NSObject {
     }
 
     func open(in webView: WKWebView) {
+        admitted = false
         webView.navigationDelegate = self
         webView.allowsLinkPreview = false
         if let page = Bundle.main.url(forResource: "About", withExtension: "html") {
@@ -40,11 +43,8 @@ final class AboutRoom: NSObject {
         }
     }
 
-    func turnLightsOut(in webView: WKWebView?) async throws {
-        _ = try? await webView?.callAsyncJavaScript(
-            "window.meatboxRoom.lightsOut()", contentWorld: .page
-        )
-        try await Task.sleep(for: .milliseconds(900))
+    func turnLightsOut(in webView: WKWebView) {
+        webView.evaluateJavaScript("window.meatboxRoom.lightsOut()", completionHandler: nil)
     }
 }
 
@@ -69,11 +69,13 @@ extension AboutRoom: WKNavigationDelegate {
                 "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
                 contentWorld: .defaultClient
             )
-            appeared()
+            show(true)
         }
     }
 
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         loaded = false
+        show(false)
+        open(in: webView)
     }
 }

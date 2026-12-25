@@ -11,8 +11,8 @@ import { pin } from './pin'
 import { createPlate, engraving } from './plate'
 
 export type About = { name: string; version: string; build: string; copyright: string }
-const upright = 1.3
-const uprightSpread = 0.3
+const upright = 1.4
+const uprightSpread = { across: 0.3, down: 0.32 }
 
 type Layers = { form: HTMLElement; plate: HTMLElement; exit: HTMLElement }
 
@@ -59,7 +59,8 @@ export function createAboutPanel(
       camera.clearViewOffset()
       camera.position.set(0.5, 1.5, 3.75)
       if (camera.aspect < upright) {
-        camera.fov = T.MathUtils.radToDeg(2 * Math.atan(uprightSpread / camera.aspect))
+        const spread = Math.max(uprightSpread.across / camera.aspect, uprightSpread.down)
+        camera.fov = T.MathUtils.radToDeg(2 * Math.atan(spread))
         camera.lookAt(-0.05, 1.2, -0.4)
         sign.hang(-0.62, -0.7)
       } else {

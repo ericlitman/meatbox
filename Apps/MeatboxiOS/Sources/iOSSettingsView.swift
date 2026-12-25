@@ -3,23 +3,20 @@ import SwiftUI
 
 struct IOSSettingsView: View {
     let app: IOSAppCoordinator
+    @Binding var about: Bool
     @State private var removing: InboxAccount?
     @State private var busy = false
     @State private var problem: String?
     @State private var checking = true
     @State private var showingCode = false
     @State private var health: MeatboxRuntime.LocalHealth?
-    @State private var about = false
 
     var body: some View {
-        Group {
-            if app.interactiveDemo {
-                sampleForm
-            } else {
-                accountForm
-            }
+        if app.interactiveDemo {
+            sampleForm
+        } else {
+            accountForm
         }
-        .fullScreenCover(isPresented: $about) { AboutView() }
     }
 
     private var aboutSection: some View {

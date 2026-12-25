@@ -47,7 +47,7 @@ final class AboutWindow: NSObject {
         view.alphaValue = 0
         window.contentView = view
         window.center()
-        let room = AboutRoom(appeared: { [weak view] in view?.alphaValue = 1 },
+        let room = AboutRoom(show: { [weak view] in view?.alphaValue = $0 ? 1 : 0 },
                              visit: { NSWorkspace.shared.open($0) })
         self.window = window
         self.view = view
@@ -68,10 +68,11 @@ extension AboutWindow: NSWindowDelegate {
     }
 
     func windowShouldClose(_: NSWindow) -> Bool {
-        guard let room, room.loaded, closing == nil,
+        guard let room, let view, room.loaded, closing == nil,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return true }
-        closing = Task { [weak window, weak view] in
-            try await room.turnLightsOut(in: view)
+        room.turnLightsOut(in: view)
+        closing = Task { [weak window] in
+            try await Task.sleep(for: AboutRoom.lightsOut)
             window?.close()
         }
         return false

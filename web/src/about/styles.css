@@ -115,12 +115,13 @@ button[hidden],
 .dark .eyes {
   display: none;
 }
-@media (max-aspect-ratio: 13/10) {
+@media (max-aspect-ratio: 7/5) {
   .eyes {
-    top: calc(50vh - 43.4vw);
-    left: -24vw;
-    width: 136.4vw;
-    height: 90.9vw;
+    --unit: min(0.1894vw, 0.1775vh);
+    top: calc(50vh - 229.3 * var(--unit));
+    left: calc(50vw - 390.8 * var(--unit));
+    width: calc(720 * var(--unit));
+    height: calc(480 * var(--unit));
   }
 }
 @media (prefers-reduced-motion: reduce) {

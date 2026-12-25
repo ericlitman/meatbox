@@ -11,7 +11,6 @@ struct AboutView: View {
     var body: some View {
         OfficeView(office: office)
             .ignoresSafeArea()
-            .background(.black)
             .overlay(alignment: .topLeading) {
                 Button("Close", systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly)
@@ -32,10 +31,11 @@ struct AboutView: View {
 
     private func close() {
         guard !closing else { return }
-        guard office.room.loaded, !reduceMotion else { return dismiss() }
+        guard office.lit, !reduceMotion else { return dismiss() }
         closing = true
+        office.room.turnLightsOut(in: office.view)
         Task {
-            try? await office.room.turnLightsOut(in: office.view)
+            try? await Task.sleep(for: AboutRoom.lightsOut)
             dismiss()
         }
     }
@@ -47,7 +47,7 @@ private final class Office {
     private(set) var lit = false
     @ObservationIgnored let view = WKWebView(frame: .zero, configuration: AboutRoom.configuration())
     @ObservationIgnored private(set) lazy var room = AboutRoom(
-        appeared: { [weak self] in self?.awaitLights() },
+        show: { [weak self] in $0 ? self?.awaitLights() : self?.goDark() },
         visit: { UIApplication.shared.open($0) }
     )
     @ObservationIgnored private let motion = CMMotionManager()
@@ -60,9 +60,13 @@ private final class Office {
         room.open(in: view)
     }
 
+    private func goDark() {
+        lit = false
+    }
+
     private func awaitLights() {
         Task {
-            _ = try? await view.callAsyncJavaScript(
+            let lights = try? await view.callAsyncJavaScript(
                 """
                 await new Promise(resolve => {
                     const { body } = document
@@ -70,10 +74,11 @@ private final class Office {
                     new MutationObserver(check).observe(body, { attributeFilter: ['class'] })
                     check()
                 })
+                return true
                 """,
                 contentWorld: .defaultClient
             )
-            lit = true
+            lit = lights as? Bool == true
         }
     }
 
