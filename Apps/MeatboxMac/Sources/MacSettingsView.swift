@@ -45,6 +45,7 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
         ))
         host.sizingOptions = []
         window.contentView = host
+        window.initialFirstResponder = host
         window.setContentSize(NSSize(width: 520, height: 720))
         self.window = window
         window.center()
@@ -181,6 +182,14 @@ struct MacSettingsView: View {
             }.disabled(workspace.preview)
         }
         .formStyle(.grouped).tint(.meatbox)
+        .focusSection()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button("About Meatbox") { workspace.coordinator?.about() }
+                .frame(maxWidth: .infinity)
+                .padding(12)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
+        }
         .task { await workspace.checkLocalHealth() }
         .task(id: workspace.current?.id) {
             await workspace.t3Integration.checkServer(owner: workspace.transport)
