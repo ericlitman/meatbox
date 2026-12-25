@@ -16,11 +16,19 @@ When five coding agents run across terminals, threads, and remote hosts, every o
 
 Click the mark under your Mac's camera or menu bar to open your inbox without switching apps. Stamp quick calls right from the notch. Choose **Detach** when a layout or report deserves a full resizable window, and **Reattach** when you finish.
 
+<p align="center">
+  <img src="docs/images/mac-notch-inbox.png" alt="Meatbox inbox open in the Mac notch showing five waiting agent decisions" width="420">
+</p>
+
 ### Mark up screenshots and watch the agent redraw
 
-Agents attach before and after frames to any card. Inspect them side by side or toggle between them, tap **Mark** to drop numbered spots or boxes right on the image with notes, and send your changes back. While the agent works, the card holds your notes and shows **Stop waiting** if you want to cancel the wait.
+Agents attach before and after frames to choice cards. Inspect them side by side or toggle between them, tap **Mark** to drop numbered spots or boxes right on the image with notes, and send your changes back. While the agent works, the card holds your notes and shows **Stop waiting** if you want to cancel the wait.
 
 When the agent redraws, the new version lands on the same card with a push alert on your iPhone and a short answer beside every mark. Flip between **Before**, **After 1**, and **After 2** to compare rounds. If the earlier cut was better, choose **Go back to After 1**.
+
+<p align="center">
+  <img src="docs/images/mac-visual-review.png" alt="Meatbox visual before-and-after review on Mac showing numbered marks on a billing header redesign and the agent's replies beside each mark" width="640">
+</p>
 
 ### Read real HTML briefs instead of 400-line chat walls
 
@@ -38,25 +46,31 @@ Build check cards put the target build first and list each verification step. Pa
 | Multi-select | Choose which measured items to include or recheck. |
 | Build check | Approve or reject a named build against explicit checks. |
 | Permission | Grant bounded spending or an irreversible action with explicit caps, risk, and recovery steps. |
-| Blinded ranking | Rank anonymous variants with their model and run hidden until you submit. |
+| Blinded ranking | Rank anonymous variants with their model and run hidden. |
 | Media review | Score images, audio with transcripts, or video items on a defined scale. |
 | Open response | Supply wording, facts, or reply attachments when multiple choice does not fit. |
 | Artifact | Read a reference or preview an agent sent that needs no answer. |
 
-Any card can carry before and after frames, competing layouts with clickable pins, audio, video, or an interactive HTML brief. Unsent drafts stay private to your account and sync between your Mac and iPhone.
+Choice cards support before and after frames, competing layouts, and numbered marks. Cards can also carry images, audio, video, or an interactive HTML brief. Unsent drafts stay private to your account and sync between your Mac and iPhone.
 
 ### Answer from anywhere
 
-Pair your iPhone over Tailscale HTTPS for real push notifications and iCloud relay sync. When you are away from your desk, tap a notification, mark up a screenshot or approve a deploy, and let the agent keep moving.
+Use an unpaired iPhone over iCloud relay to read your inbox and answer text or permission cards without server setup. Pair your iPhone over Tailscale HTTPS for a direct connection with attached images and HTML briefs, real-time sync, and push notifications.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/iphone-inbox.png" alt="Meatbox inbox on iPhone showing five waiting agent decisions" width="250"><br><sub><b>iPhone inbox</b></sub></td>
+    <td align="center"><img src="docs/images/iphone-build-check.png" alt="Meatbox build check card on iPhone with target build and pass/fail checks" width="250"><br><sub><b>Target-first build check</b></sub></td>
+    <td align="center"><img src="docs/images/iphone-html-brief.png" alt="Meatbox decision card on iPhone with an inline HTML benchmark brief" width="250"><br><sub><b>Inline HTML brief</b></sub></td>
+  </tr>
+</table>
 
 ## Works with every agent you run
 
 - **T3 Code.** Connect once in setup or in **Settings**, then **T3 Code**. Meatbox registers its HTTP MCP server for **All projects** on your Mac. Once Meatbox has a reachable HTTPS address, it also rolls out to full-access linked T3 hosts and enrolls eligible Muse Code and Pi instances. Agents can route a card to any connected Meatbox project, even across repositories.
 - **Claude Code, Antigravity, Codex, Pi, and shell scripts.** One `meatbox` binary runs both the server and the CLI. Running `meatbox install` installs the bundled [agent skill](skills/meatbox/SKILL.md) and adds `PreToolUse` hooks that catch `AskUserQuestion` in Claude Code and `ask_question` in Antigravity and route them to Meatbox automatically. Subagents, non-interactive `claude -p` runs, delegated child threads, and T3 workflow steps are skipped automatically.
 
-## Get started
-
-### 1. Install on Mac
+## Run on Mac
 
 You need macOS 15 or later. Download
 [Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.2.0/Meatbox.dmg), open it,
@@ -78,7 +92,7 @@ server, installs the bundled agent skill, places the `meatbox` CLI at
 your `PATH`. The signed Mac app can register a LaunchAgent so the server stays running in the
 background.
 
-### 2. Send a test decision
+### Send a test decision
 
 Keep Meatbox open, open Terminal, and send a card to the `local` project:
 
@@ -110,7 +124,7 @@ meatbox ask -p local --wait \
 If you connected to an existing server or already have another active CLI account, pass
 `--account <account-id>` and your project slug (`-p <slug>`).
 
-### 3. Connect T3 Code (optional)
+### Connect T3 Code (optional)
 
 You can use Meatbox standalone. In setup, choose **Continue** to open the inbox directly.
 
@@ -119,7 +133,7 @@ and choose **Connect…**. On the first connection, Meatbox opens T3 Code so you
 and grant access. Read the [Meatbox agent skill](skills/meatbox/SKILL.md) for return-route setup
 and CLI fallback.
 
-### 4. Pair an iPhone
+### Pair an iPhone
 
 Install the beta from [TestFlight](https://testflight.apple.com/join/sPZmghw7). To build it for your
 own Apple team, read [Signing and packaging](docs/signing-and-packaging.md).
@@ -131,7 +145,7 @@ HTTPS**, review the address, and choose **Use HTTPS**.
 Next, open **Settings**, then **Account**, then **Add Device** on your Mac. On your iPhone, tap
 **Scan QR code**, scan the code, and tap **Connect**.
 
-### 5. Install the CLI on another machine
+### Install the CLI on another machine
 
 Install the prebuilt binary and bundled skill on another Mac or Linux host without Rust:
 
