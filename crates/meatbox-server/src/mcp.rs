@@ -134,7 +134,7 @@ fn tools() -> Vec<Value> {
     let definitions = [
         (
             "context",
-            "Resolve the T3 thread, project and delivery route.",
+            "Resolve the T3 thread, project and delivery route. Returns the account setting showRealAfterPreviews.",
             "",
             "project",
         ),
@@ -586,7 +586,8 @@ impl Session<'_> {
                 return Ok(
                     json!({"projects":projects::visible(conn,account,&caller.grants)?,
                     "resolvedProject":project,"ambiguous":project.is_none(),"threadLink":link,
-                    "conversationId":cid,"consumerId":cid,"routeReady":ready}),
+                    "conversationId":cid,"consumerId":cid,"routeReady":ready,
+                    "showRealAfterPreviews":account.show_real_after_previews(conn)?}),
                 );
             }
             let origin = match ctx["projectId"].as_str() {

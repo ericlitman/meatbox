@@ -25,6 +25,8 @@ outcome, accept a material risk or authorize an action. Continue independent wor
 - Add one `comparisons` entry per before/after pair and leave those images out of
   `evidence.attachments`. Name and describe every other attachment. See
   [visual evidence](references/formats.md#visual-evidence).
+- Before asking for approval of a visible UI change, read `showRealAfterPreviews` from `context`
+  and follow [UI previews](references/previews.md).
 - Start from an [example](references/examples.md) of the matching wire kind.
 
 | Need | Wire kind |
