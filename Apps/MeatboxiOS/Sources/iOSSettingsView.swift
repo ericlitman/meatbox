@@ -3,6 +3,7 @@ import SwiftUI
 
 struct IOSSettingsView: View {
     let app: IOSAppCoordinator
+    @Binding var about: Bool
     @State private var removing: InboxAccount?
     @State private var busy = false
     @State private var problem: String?
@@ -15,6 +16,12 @@ struct IOSSettingsView: View {
             sampleForm
         } else {
             accountForm
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            Button("About Meatbox") { about = true }
         }
     }
 
@@ -36,6 +43,7 @@ struct IOSSettingsView: View {
                 Text("Leaving the sample inbox clears your answers.")
                     .font(.footnote)
             }
+            aboutSection
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -145,6 +153,7 @@ struct IOSSettingsView: View {
                     Button("Remove from this device…", role: .destructive) { removing = current }
                 }.disabled(busy)
             }
+            aboutSection
         }
         .onChange(of: app.accountId) { showingCode = false }
         .sheet(isPresented: $showingCode) {

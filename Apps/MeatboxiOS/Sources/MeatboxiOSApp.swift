@@ -188,21 +188,28 @@ private struct IOSSettingsSheet: View {
     let app: IOSAppCoordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var about = false
 
     var body: some View {
+        content
+            .fullScreenCover(isPresented: $about) { AboutView() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if app.interactiveDemo {
             if horizontalSizeClass == .regular {
-                NavigationStack { IOSSettingsView(app: app) }
+                NavigationStack { IOSSettingsView(app: app, about: $about) }
                     .presentationSizing(.form)
             } else {
-                NavigationStack { IOSSettingsView(app: app) }
+                NavigationStack { IOSSettingsView(app: app, about: $about) }
                     .presentationDetents(
                         dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large]
                     )
                     .presentationDragIndicator(.visible)
             }
         } else {
-            NavigationStack { IOSSettingsView(app: app) }
+            NavigationStack { IOSSettingsView(app: app, about: $about) }
         }
     }
 }
