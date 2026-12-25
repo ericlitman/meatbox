@@ -7,10 +7,13 @@
 body {
   margin: 0;
   overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
   background: #000;
 }
 canvas {
   display: block;
+  pointer-events: none;
   width: 100vw;
   height: 100vh;
 }
@@ -27,6 +30,8 @@ a {
 .form > *,
 .plate > * {
   position: absolute;
+  -webkit-user-select: text;
+  user-select: text;
   margin: 0;
   line-height: 1;
   white-space: pre;
@@ -38,7 +43,6 @@ a {
 a {
   font: bold 80px/96px Arial;
   text-align: center;
-  user-select: none;
   outline-offset: 10px;
 }
 a:focus-visible {
@@ -71,8 +75,8 @@ svg {
   height: 22px;
 }
 button[hidden],
-[aria-pressed='true'] .mute,
-[aria-pressed='false'] .play {
+[aria-pressed='false'] .mute,
+[aria-pressed='true'] .play {
   display: none;
 }
 .eyes {

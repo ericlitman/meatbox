@@ -176,8 +176,8 @@ export function createJanitor(
         yield* walk(rig, 'reposition', [stop, ...out, ...back, next])
       }
       stop = next
-      for (const item of cluster.slice(1)) {
-        if (!item || together(item)) continue
+      for (const item of [...cluster]) {
+        if (!item || item === seed || together(item)) continue
         cluster.splice(cluster.indexOf(item), 1)
         pending.push(item)
         pending.sort((a, b) => a.mesh.position.x - b.mesh.position.x)

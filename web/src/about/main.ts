@@ -76,8 +76,7 @@ function listen() {
   sound.hidden = motion.matches
   const audible = !muted && !motion.matches
   if (audible === audio.getState().muted) audio.toggle()
-  sound.setAttribute('aria-pressed', String(audible))
-  sound.setAttribute('aria-label', audible ? 'Mute sound' : 'Unmute sound')
+  sound.setAttribute('aria-pressed', String(!audible))
 }
 sound.addEventListener('click', () => {
   muted = !muted
