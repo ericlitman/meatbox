@@ -286,7 +286,7 @@ const unsafeActions = [
   "add account", "add device", "pair again", "use https", "set up tailscale https",
   "uninstall", "connect", "edit projects", "open system settings", "configure server",
   "continue setup", "install", "new code", "request approval", "codes match", "use a code",
-  "approve once", "approve https and install", "cut", "stay on top",
+  "approve once", "approve https and install", "cut", "stay on top", "about meatbox",
 ];
 const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ")
   .replace(/(?:…|\.\.\.)$/, "");
