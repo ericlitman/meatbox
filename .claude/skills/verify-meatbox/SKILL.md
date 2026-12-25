@@ -10,6 +10,30 @@ on a disposable macOS test account for the real local service and recovery check
 
 For simulator checks, use the [iOS guide](./ios.md).
 
+## Who checks what
+
+- **Builder (implementation, build, or fix lane):** exercise the changed flow once, live, on the
+  cheapest surface that shows it. Leave verification scripts, `bombadil-mac.sh`, `bombadil-ios.sh`,
+  device runners, the random macOS smoke test, and any device matrix to the verifier. No device
+  matrix.
+- **Verifier (independent verification lane):** own the full live proof on every surface that the
+  change touches, and only those. Only the verifier runs the two-minute random macOS smoke test
+  required by `AGENTS.md`; any brief line naming a smoke-test host only names where the verifier
+  runs it.
+- **Gate:** runs once per commit. The builder still runs the Gate as its brief directs. When the
+  brief says the workflow passed it on this commit, the verifier does not run it again, though it
+  may run one focused test to prove a finding.
+- **Real iPhone:** use only for what the simulator cannot prove (push, iCloud, signed entitlements,
+  real gestures, or performance), or when the ticket asks for it. Start that run first and run the
+  other checks while it waits. For ordinary iPhone changes, use the [iOS guide](./ios.md).
+- **Compatibility with an older release:** check only when the ticket asks for it or the changed
+  code touches the wire contract.
+- **Connection details walk:** required only for changes to pairing, the server, or those Settings
+  screens.
+
+[Live proof](../../../.agents/run-these.md#live-proof) lists the verifier checks for each kind of
+change.
+
 Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
 with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`
 to exercise pointer hit-testing where a control has a clickable center. The driver may fall back
@@ -124,7 +148,7 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 The driver enables web accessibility. `--duration` covers healthy fuzzing only. One separate 20-second stale-server test follows.
 
-Run a pre-PR smoke pass with two minutes of healthy fuzzing and a 60-second run limit.
+For Mac UI, sync, or local-service lifecycle changes (per `AGENTS.md`), the verifier runs the pre-PR smoke pass with two minutes of healthy fuzzing and a 60-second run limit.
 
 ```sh
 scripts/bombadil-mac.sh --disposable-account \
