@@ -398,6 +398,8 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     }
     for clarification in r.clarifications.iter().flatten() {
         outcome.push(clarification.question.text.clone());
+        let marks = clarification.question.marks.iter().flatten();
+        outcome.extend(marks.map(|mark| mark.note.clone()));
         outcome.extend(clarification.reply.as_ref().map(|reply| reply.text.clone()));
     }
     conn.execute(

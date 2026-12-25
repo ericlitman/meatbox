@@ -54,22 +54,6 @@ struct MarkList: View {
                         .accessibilityLabel("Remove mark \(mark.number)")
                     }
                 }
-                if review.acceptsMarks {
-                    let ready = !marks.contains(where: \.note.isBlank)
-                    HStack {
-                        Button("Send \(marks.count) \(marks.count == 1 ? "change" : "changes")") {
-                            review.tool = nil
-                            review.annotations.endNoteEdit()
-                            review.inspecting = false
-                            review.outgoing = marks
-                        }
-                        .buttonStyle(ReaderButton(primary: true, height: Appearance.target))
-                        .disabled(!ready)
-                        if !ready {
-                            Text("Add a note to each mark to send").font(Appearance.metadata)
-                        }
-                    }
-                }
             }
             .disabled(!review.editable)
         }
@@ -78,5 +62,30 @@ struct MarkList: View {
     private func title(_ mark: ImageMark) -> String {
         let note = mark.note.isBlank ? "Add note" : mark.note
         return "\(mark.number) · \(review.place(for: mark)) · \(note)"
+    }
+}
+
+struct SendMarks: View {
+    let review: VisualReview
+
+    var body: some View {
+        let marks = review.annotations.marks
+        if review.isBeforeAfter, review.acceptsMarks, !marks.isEmpty {
+            let ready = !marks.contains(where: \.note.isBlank)
+            HStack {
+                Button("Send \(marks.count) \(marks.count == 1 ? "change" : "changes")") {
+                    review.tool = nil
+                    review.annotations.endNoteEdit()
+                    review.inspecting = false
+                    review.outgoing = marks
+                }
+                .buttonStyle(ReaderButton(primary: true, height: Appearance.target))
+                .disabled(!ready)
+                if !ready {
+                    Text("Add a note to each mark to send").font(Appearance.metadata)
+                }
+            }
+            .disabled(!review.editable)
+        }
     }
 }

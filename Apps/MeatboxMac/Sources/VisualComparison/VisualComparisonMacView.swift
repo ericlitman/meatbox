@@ -146,6 +146,7 @@ struct PlatformComparison: View {
             VStack(alignment: .leading, spacing: Self.spacing) {
                 NoteEditor(review: review, displayed: displayed)
                 MarkList(review: review)
+                SendMarks(review: review)
             }
             .background {
                 GeometryReader { proxy in

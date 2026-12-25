@@ -172,14 +172,17 @@ private struct ComparisonInspection: View {
     }
 
     private var markNotes: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                NoteEditor(review: review, displayed: review.displayedFrame.map { [$0] } ?? [])
-                MarkList(review: review)
-            }.frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    NoteEditor(review: review, displayed: review.displayedFrame.map { [$0] } ?? [])
+                    MarkList(review: review)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+            SendMarks(review: review)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, Appearance.inset).padding(.top, 8)
     }
 

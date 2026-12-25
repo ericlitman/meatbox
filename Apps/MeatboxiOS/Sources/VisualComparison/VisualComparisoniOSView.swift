@@ -46,6 +46,7 @@ struct PlatformComparison: View {
             if !review.inspecting {
                 NoteEditor(review: review, displayed: [frame])
                 MarkList(review: review)
+                SendMarks(review: review)
             }
         }
         .task(id: review.rasters(review.flipFrames)) {
