@@ -61,10 +61,21 @@ private struct Offline: DraftTransport {
     #expect(saved.result(for: check, build: "A").note == "Seen")
 }
 
+private func untrimmedDraftMovesToRequired(_ spec: BuildCheckSpec, _ blank: DraftDocument) -> Bool {
+    var saved = blank
+    saved.observedBuild = "12.4 "
+    var engine = DeviceCheckEngine(spec: spec, document: saved)
+    engine.mark("map", .pass, on: engine.observedBuild)
+    let shown = engine.result(for: "map").status
+    engine.correct(engine.observedBuild, to: "12.4")
+    return shown == .pass && engine.observesRequiredBuild
+        && engine.result(for: "map").status == .pass
+}
+
 @Test func buildTransitions() throws {
     let request = try buildRequest()
     let spec = build("12.4")
-    let actions = Gen.array(Gen.int(in: 0 ... 10), minLength: 16, maxLength: 48)
+    let actions = Gen.array(Gen.int(in: 0 ... 12), minLength: 16, maxLength: 48)
     try checkProperty(actions, seed: 23) { context, commands in
         var engine = DeviceCheckEngine(spec: spec, document: blank(request))
         engine.observe("12.4")
@@ -82,7 +93,26 @@ private struct Offline: DraftTransport {
                 engine.observe("12.3")
                 engine.mark("launch", .pass, on: engine.observedBuild)
                 try context.assert(engine.answer(.approved) == nil)
+                engine.observe(" 12.4\n")
+            case 10:
+                let shown = spec.checks.map { engine.result(for: $0.id) }
+                let recorded = engine.hasRecordedResults(for: "12.4")
+                engine.correct("12.4", to: " 12.5\n")
+                try context.assert(spec.checks.map { engine.result(for: $0.id) } == shown)
+                try context.assert(!engine.hasRecordedResults(for: "12.4"))
+                try context.assert(engine.hasRecordedResults(for: "12.5") == recorded)
+                engine.correct("12.5", to: "12.4")
+                engine.observe("12.6")
+                engine.mark("launch", .fail, on: "12.6")
+                engine.mark("map", .fail, on: "12.6")
+                engine.correct("12.6", to: "12.7")
+                engine.mark("launch", .later, on: "12.6")
+                engine.correct("12.6", to: "12.7")
+                try context.assert(engine.result(for: "launch").status == .fail)
+                try context.assert(engine.result(for: "launch", build: "12.6").status == .later)
                 engine.observe("12.4")
+            case 11:
+                try context.assert(untrimmedDraftMovesToRequired(spec, blank(request)))
             default:
                 try context.assert(engine.spec.testFlightLink?.scheme == "https")
             }
@@ -229,4 +259,81 @@ private struct Offline: DraftTransport {
     #expect(engine.result(for: "map").screenshot?.digest == replacement.digest)
     engine.removeScreenshot(replacement.digest, for: "map", on: "12.4")
     #expect(engine.result(for: "map").screenshot == nil)
+}
+
+private struct BlockerRow {
+    let build: String
+    let launch: CheckStatus
+    let map: CheckStatus
+    var uploading = false
+    var disposition = Disposition.approved
+    var recorded: BuildAnswer?
+    let blocker: String?
+}
+
+private func blockerRows(_ spec: BuildCheckSpec) -> [BlockerRow] {
+    let passed = BuildAnswer(observedBuild: "12.4", checks: spec.checks.map {
+        CheckResult(id: $0.id, result: .pass, note: nil, attachmentIds: [])
+    }, disposition: .approved)
+    return [
+        BlockerRow(build: "12.5", launch: .fail, map: .pass, uploading: true,
+                   blocker: "Finish screenshot uploads"),
+        BlockerRow(build: "12.4", launch: .fail, map: .pass, uploading: true, disposition: .later,
+                   blocker: "Finish screenshot uploads"),
+        BlockerRow(build: "12.5", launch: .fail, map: .pass, blocker: "Testing a different build"),
+        BlockerRow(build: "12.4", launch: .fail, map: .untouched, blocker: "1 check failed"),
+        BlockerRow(build: "12.4", launch: .fail, map: .fail, blocker: "2 checks failed"),
+        BlockerRow(build: "12.4", launch: .later, map: .pass, blocker: "1 check left to pass"),
+        BlockerRow(build: "12.4", launch: .later, map: .untouched,
+                   blocker: "2 checks left to pass"),
+        BlockerRow(build: "12.4", launch: .pass, map: .pass, blocker: nil),
+        BlockerRow(build: "12.5", launch: .fail, map: .untouched, disposition: .needsChanges,
+                   blocker: nil),
+        BlockerRow(build: "12.4", launch: .fail, map: .pass, recorded: passed,
+                   blocker: "1 check failed"),
+        BlockerRow(build: "12.4", launch: .pass, map: .pass, recorded: passed,
+                   blocker: "Answer unchanged."),
+        BlockerRow(build: "12.4", launch: .pass, map: .pass, disposition: .rejected,
+                   recorded: passed, blocker: nil),
+    ]
+}
+
+@Test func submissionReportsTheFirstBlocker() throws {
+    let spec = build("12.4")
+    let expired = try altered(buildRequest(), field: "interaction",
+                              value: JSONValue(encoding: InteractionSpec.buildCheck(spec)))
+    let open = try altered(expired, field: "revision", key: "expiresAt", value: .null)
+    let shot = try PresentMedia(
+        digest: ContentDigest("sha256:" + String(repeating: "a", count: 64)),
+        byteSize: MediaCount(milliseconds: 3)
+    )
+    for row in blockerRows(spec) {
+        var engine = DeviceCheckEngine(spec: spec, document: blank(open))
+        engine.observe(row.build)
+        engine.mark("launch", row.launch, on: row.build)
+        engine.mark("map", row.map, on: row.build)
+        if row.uploading {
+            engine.screenshot(shot, for: "map", on: row.build)
+        }
+        let request = try row.recorded.map { try answered(open, .buildCheck($0)) } ?? open
+        let hint = engine.hint(for: request, correcting: row.recorded != nil,
+                               disposition: row.disposition)
+        let submission = engine.submission(row.disposition, for: request,
+                                           correcting: row.recorded != nil)
+        if let blocker = row.blocker {
+            #expect(submission == .failure(BuildBlocker(message: blocker)), "\(row)")
+        } else {
+            let answer = try #require(engine.answer(row.disposition))
+            #expect(submission == .success(.buildCheck(answer)), "\(row)")
+        }
+        if row.recorded != nil || row.disposition == .approved {
+            #expect(hint == row.blocker, "\(row)")
+        }
+    }
+    var engine = DeviceCheckEngine(spec: spec, document: blank(open))
+    #expect(engine.hint(for: open, correcting: true, disposition: nil) == "Choose a disposition")
+    engine.mark("launch", .pass, on: engine.observedBuild)
+    #expect(engine.document.observedBuild == "12.4")
+    engine.mark("map", .pass, on: engine.observedBuild)
+    #expect(engine.hint(for: expired, correcting: false, disposition: nil) == "Request expired.")
 }

@@ -34,7 +34,7 @@ const coverChoices = ["Coastal Light · Recommended", "Coastal Light", "Orchard"
 const primary: Record<string, string> = {
   choice: "Send", legacy: "Send", cover: "Send", clarify: "Send", response: "Send",
   question: "Send Question", permission: "Decline", subset: "Recheck selection",
-  rank: "Send ranking", rate: "Send ratings", build_check: "Approve build",
+  rank: "Send ranking", rate: "Send ratings", build_check: "Approve 12.4",
 };
 const submissions = new Set([...Object.values(primary), "Review & authorize", "Update answer",
   "Request changes", "Reject build", "Submit as later", "Stop early with feedback"]);
@@ -100,16 +100,15 @@ function observe(state: MacAppState) {
   const correcting = !!button("Update answer");
   const submit = button(correcting ? "Update answer" : primary[card]);
   const field = nodes.find((n) => n.role === "AXTextField" && (
-    n.placeholder === "Observed build" || n.placeholder === "Question" || matches(n, "Note")
+    n.placeholder === "Question" || matches(n, "Note")
   ));
   const value = typeof field?.value === "string" ? field.value.trim() : "";
-  const picker = nodes.find((n) => n.role === "AXPopUpButton");
   const selected = !!button("Approve")?.selected || !!button("Reject")?.selected;
   const checked = nodes.find((n) => n.role === "AXCheckBox");
   const chosen = checked?.checked === true || Number(checked?.value) === 1;
   const ranked = texts.includes("1. Blind Study · Sample A");
   const rated = !!button("Clear")?.selected;
-  const passed = picker?.value === "Pass";
+  const passed = !!button("Pass")?.selected;
   const feedback = nodes.some((n) => n.role === "AXTextField" && matches(n, "Feedback") &&
     typeof n.value === "string" && n.value.trim() !== "");
   const incomplete = !receipt && (
@@ -118,12 +117,12 @@ function observe(state: MacAppState) {
       (n.value == null && n.selected === true && coverChoices.includes(label(n))))) ||
     (card === "response" && (!value || (correcting && value === "Dawn"))) ||
     (card === "question" && !value) ||
-    (card === "build_check" && (value !== "12.4" || !passed)) ||
+    (card === "build_check" && !passed) ||
     (card === "rank" && texts.includes("Favorite")) ||
     (card === "rate" && texts.includes("Unrated"))
   );
   const alternatives: Record<string, string[]> = {
-    build_check: value ? ["Request changes", "Reject build", "Submit as later"] : [],
+    build_check: ["Request changes", "Reject build", "Submit as later"],
     rank: feedback ? ["Stop early with feedback"] : [],
   };
   const anySubmitEnabled = buttons.some((n) => enabled(n) && submissions.has(label(n)) &&
@@ -195,12 +194,11 @@ function observe(state: MacAppState) {
     }
   } else {
     for (const name of ["Inbox", "Detach", "Reattach", "Done", "Cancel", "Inspect", "Approve",
-      "Review & authorize", "Play", "Clear", "Change answer", "Blind Study · Sample A",
+      "Review & authorize", "Play", "Clear", "Pass", "Change answer", "Blind Study · Sample A",
       "Blind Study · Sample B", "Pick Blind Study · Sample A"]) add(name, button(name));
     add("More", nodes.find((n) => n.role === "AXMenuButton" && label(n) === "More"));
     add("field", field);
     add("submit", submit);
-    add("result", picker);
     add("check", checked);
   }
   const rendered = all.filter((n) => n.role === "AXWebArea").flatMap(tree).flatMap(nodeTexts);
@@ -342,7 +340,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
   }
   if (v.card === "unsupported" || v.card === "inspect") return choose("Done");
   if (v.card === "confirm") return choose("Cancel");
-  if (v.card === "menu") return choose(p.Pass ? "Pass" : "Ask back");
+  if (v.card === "menu") return choose("Ask back");
   if (v.card === "question") {
     if (v.value) return choose("submit");
     return p.field ? [set(p.field, "When is print due?")] : choose("field");
@@ -376,9 +374,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     case "rate":
       if (!v.played) return choose("Play");
       return choose(v.rated ? "submit" : "Clear");
-    case "build_check":
-      if (!v.value) return type("12.4");
-      return choose(v.passed ? "submit" : "result");
+    case "build_check": return choose(v.passed ? "submit" : "Pass");
     default: return open.length ? open : wait;
   }
 });
