@@ -14,14 +14,14 @@ This directory is the maintained source for verifying user-facing behavior in `M
 
 - Start each recipe from the baseline state unless its preconditions specify a clean or stubbed server state.
 - Prefer Accessibility roles, accessible labels, and documented keyboard shortcuts (`Cmd+N`, `Cmd+,`, `Cmd+F`, `Cmd+R`, `Escape`, `Up`/`Down`/`Return`) over screen coordinates.
-- For the verifier-only pre-PR smoke test required by `AGENTS.md` (Mac UI, sync, or local-service lifecycle changes), run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. Builders leave this pass to the verifier (see [Who checks what](../SKILL.md#who-checks-what)). The two-minute healthy phase includes a disposable submission and setup navigation. A separate recovery test runs automatically after readback and teardown.
+- On a ticket, follow only the step for the behavior that changed (see [Live proof](../../../../.agents/run-these.md#live-proof)). Steps marked **Campaign** run nightly, at release, or for a ticket that changes the smoke test.
 - Run CLI checks against the embedded helper (`Meatbox.app/Contents/Helpers/meatbox`) or built `target/debug/meatbox` with `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset unless the recipe explicitly sets an isolated temp server.
 - Keep proof artifacts in `<output-dir>` outside the repository. Cleanup removes processes and scratch state, never proof artifacts.
 
 ## Proof and skip reporting
 
 - Capture both the user action and the resulting state, not only the final screen.
-- Require exit `0`, all eleven coverage flags in `summary.txt`, zero violations and clean teardown. Save the numbered healthy traces, `meatbox-mac-recovery.bin`, four seed receipts, `seed-ids.json`, `post-run-readback.json` and `recovery-stub.jsonl`.
+- For a campaign, require exit `0`, all eleven coverage flags in `summary.txt`, zero violations and clean teardown. Save the numbered healthy traces, `meatbox-mac-recovery.bin`, four seed receipts, `seed-ids.json`, `post-run-readback.json` and `recovery-stub.jsonl`.
 - CLI and stub-server proofs include the exact command, stdout, stderr, exit code, and observed UI or HTTP state.
 - Report any unreachable path with the attempted command and the unmet precondition. Do not report a skipped entry point as verified through another path.
 
