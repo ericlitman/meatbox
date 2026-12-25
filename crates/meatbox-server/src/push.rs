@@ -442,6 +442,7 @@ fn job(
     let platform: String = r.get(0)?;
     if platform == "ios" {
         aps["mutable-content"] = json!(1);
+        aps["content-available"] = json!(1);
     }
     if r.get::<_, bool>(11)? {
         aps["sound"] = json!(if platform == "macos" {
