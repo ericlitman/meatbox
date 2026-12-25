@@ -256,8 +256,7 @@ server refuses any other number with `unknown_mark`. In `get`, read the answers 
 Attach self-contained UTF-8 HTML as `text/html`. Put a viewport declaration in `<head>`.
 Keep answer controls native. iOS renders HTML briefs directly, inline and full screen.
 Images with `http`, `file` or relative addresses cannot load and fail `check`. HTTPS images pass
-with a warning. Attach evidence images as files and use `comparisons` for pairs. iPhone briefs
-are limited to 8 MiB.
+with a warning. Attach evidence images as files and use `comparisons` for pairs.
 On Mac, `webBrief.minimumWidthPt` sizes desktop inspection in points. Set `desktopPreferred`
 to true for a desktop review. A focus proposal must match an entry in `allowedFocusIds`
 exactly. Use `[]` without focus proposals. See the [themed table](examples/create/comparison.html).

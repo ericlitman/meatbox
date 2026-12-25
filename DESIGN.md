@@ -141,8 +141,7 @@ On iOS, render HTML briefs directly, even when the publisher prefers desktop rev
 when content extends past that edge. A tap on an image opens it alone. A tap elsewhere or Expand
 opens the whole brief in a full-screen inspector with two-way scrolling and pinch zoom. Images open
 full screen too. Keep the same inspector when switching files in a set that includes HTML or an
-image. Other sets open in a padded large sheet. For briefs over 8 MiB, show
-“Brief exceeds the 8 MiB limit.” without a retry action.
+image. Other sets open in a padded large sheet.
 
 Only Mac uses `minimumWidthPt` to size the attached card and inspector sheet. The sheet is as tall
 as the visible screen less 48 pt. Done and Escape return to the same draft.

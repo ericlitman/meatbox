@@ -145,29 +145,22 @@ func desktopBriefRequest(_ html: Data) throws -> DecisionRequest {
                        value: .array([brief]))
 }
 
-@Test func webBriefChecksDeclaredAndStoredSizes() throws {
-    let limit = WebBriefPolicy.mobileByteLimit
-    #expect(limit == 8 << 20)
-    let html = Data(repeating: 0x20, count: Int(limit))
+@Test func largeWebBriefLoads() async throws {
+    let html = Data(repeating: 0x20, count: (8 << 20) + 1)
     let request = try desktopBriefRequest(html)
     let root = testDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let blobs = root.appending(path: "blobs")
+    try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let id = try AttachmentId("brief")
-    let file = root.appending(component: "brief.html")
-    try html.write(to: file)
-    #expect(try WebBriefPolicy(request: request, attachmentId: id, file: file,
-                               byteLimit: limit).html == html)
-    let grown = root.appending(component: "grown.html")
-    let oversized = html + Data([0x20])
-    try oversized.write(to: grown)
-    #expect(throws: WebBriefPolicy.Failure.tooLarge) {
-        try WebBriefPolicy(request: request, attachmentId: id, file: grown, byteLimit: limit)
-    }
-    let declared = try desktopBriefRequest(oversized)
-    #expect(throws: WebBriefPolicy.Failure.tooLarge) {
-        try WebBriefPolicy(request: declared, attachmentId: id, file: file, byteLimit: limit)
-    }
+    try html.write(to: blobs.appending(component: SHA256.hash(data: html).hex))
+    let store = try AttachmentStore(
+        fixturesAt: root.appending(path: "inbox.json"),
+        account: AccountDirectory(root: root.appending(path: "cache"),
+                                  accountId: request.authority.recipientId)
+    )
+    let item = try #require(request.evidence.attachments.first)
+    let policy = try await store.brief(for: item, request: request)
+    #expect(policy.html == html)
 }
 
 @Test func notificationVerifiesReplacement() async throws {
