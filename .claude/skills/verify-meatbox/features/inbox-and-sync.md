@@ -32,6 +32,13 @@ Preconditions:
 - **Campaign.** On “Inspect the synthetic layout proof?”, confirm `Background` starts open and shows `BMB-BG-42` and the image has the description “Bombadil evidence image with three blue bars”. For `html_brief=yes`, verify that the reader shows the synthetic inline preview (`screen=evidence`, `inlineWeb=true`) before `Expand` opens the sheet. Scrolling the inline preview or sheet must change the web heading positions or visibility. `Done` must restore the reader.
 - **Campaign.** On “Record the disposable Bombadil answer? [bmb-…]” with the tag in `seed-disposable.json`, confirm `Record cobalt` precedes enabled `Send`. Check that `Send` opens the next counted open card matching the active filter first and then unfiltered `To answer` order. When none remain, the connected attached notch closes, while offline or detached surfaces return to Inbox. Then check the row with the same tag opening “Your answer” with “Record cobalt”. Match `seed-ids.json` to `post-run-readback.json` for the cobalt outcome and three open requests.
 - **Campaign.** Run `bombadil trace --json <output-dir>/meatbox-mac-recovery.bin`. Confirm the update banner, exact recovery sentence and applied `Try Again` followed by a responsive state. In `recovery-stub.jsonl`, find an unauthenticated identity POST returning 404 between the two state timestamps. Trace timestamps use microseconds and the stub uses milliseconds. Exclude the 15-second background refresh and require zero requests to `/v1/sync` and `/v1/sync/snapshot`.
+- **Stale-server recovery by hand.** Leave a request open so the notch stays visible. Quit `Meatbox.app`, then run this server, which logs each request and answers 404:
+
+  ```sh
+  python3 -c 'from http.server import *; H = BaseHTTPRequestHandler; H.do_GET = H.do_POST = lambda s: s.send_error(404); HTTPServer(("127.0.0.1", 7420), H).serve_forever()'
+  ```
+
+  Launch `Meatbox.app` normally, open Inbox and press `Try Again`. Check the result in `inbox-stale-server-404` and find a new `POST /v1/identity` in the server log. Quit the app, stop the server, launch again and confirm Inbox loads.
 - **Verify HTML brief, formatted summary, and `--html-source` decision cards (synthetic CLI submissions).** With the disposable account's local server running and `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset, create a synthetic HTML file named `ui-brief-a12b34.html` in a scratch directory outside the repo and submit a request with a multi-sentence summary beginning `Review the design.`:
 
   ```sh

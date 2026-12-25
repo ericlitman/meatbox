@@ -21,10 +21,12 @@ app. Run them nightly, at release, or for a ticket that changes them.
 
 - **Mac UI:** build unsigned `MeatboxMac`. On the
   [disposable account](#disposable-account-launch-and-isolation), with no Meatbox running, launch
+  `Meatbox.app` normally and open the changed screen. For Inbox, decision cards or the notch, launch
   `<Meatbox.app>/Contents/MacOS/Meatbox --demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"`
-  and open the changed screen.
-- **Mac sync or local service:** launch `Meatbox.app` on the disposable account and follow only the
-  matching non-campaign step in [`features/README.md`](./features/README.md).
+  instead.
+- **Mac sync or local service:** launch `Meatbox.app` normally on the disposable account and drive
+  the changed flow by hand. The matching file in [`features/README.md`](./features/README.md#features)
+  gives the expected result.
 - **iPhone UI:** follow [Ticket check](./ios.md#ticket-check) in [`ios.md`](./ios.md).
 - **Server or CLI:** in a private empty directory (`umask 077`), run
   `MEATBOX_STATE_DIR=<empty-dir> cargo run -p meatbox-cli -- serve --bind 127.0.0.1:17420 --bootstrap-owner`,

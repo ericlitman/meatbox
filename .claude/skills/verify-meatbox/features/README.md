@@ -14,7 +14,7 @@ This directory is the maintained source for verifying user-facing behavior in `M
 
 - Start each recipe from the baseline state unless its preconditions specify a clean or stubbed server state.
 - Prefer Accessibility roles, accessible labels, and documented keyboard shortcuts (`Cmd+N`, `Cmd+,`, `Cmd+F`, `Cmd+R`, `Escape`, `Up`/`Down`/`Return`) over screen coordinates.
-- On a ticket, follow only the step for the behavior that changed (see [Live proof](../../../../.agents/run-these.md#live-proof)). Steps marked **Campaign** run nightly, at release, or for a ticket that changes the smoke test.
+- On a ticket, drive only the behavior that changed (see [Live proof](../../../../.agents/run-these.md#live-proof)). Steps marked **Campaign** run nightly, at release, or for a ticket that changes the smoke test.
 - Run CLI checks against the embedded helper (`Meatbox.app/Contents/Helpers/meatbox`) or built `target/debug/meatbox` with `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset unless the recipe explicitly sets an isolated temp server.
 - Keep proof artifacts in `<output-dir>` outside the repository. Cleanup removes processes and scratch state, never proof artifacts.
 
