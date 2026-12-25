@@ -83,9 +83,8 @@ public struct RequestDetailPresentation: Sendable {
         }
     }
 
-    public func visibleText(of reply: ClarificationReply) -> String? {
-        guard let original else { return reply.text }
-        return original.visibleReplyText(reply)
+    public func replyLines(_ reply: ClarificationReply) -> [String] {
+        original?.replyLines(reply) ?? reply.lines(text: reply.text)
     }
 
     public func loadOriginal(
@@ -292,6 +291,10 @@ public extension DecisionRequest {
         let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = revision.changeSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty || text == summary ? nil : reply.text
+    }
+
+    func replyLines(_ reply: ClarificationReply) -> [String] {
+        reply.lines(text: visibleReplyText(reply))
     }
 
     fileprivate func options(for answer: AnswerPayload?) -> [RequestDetailPresentation.Option] {

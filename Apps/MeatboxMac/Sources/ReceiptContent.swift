@@ -136,8 +136,8 @@ struct ReceiptContent<EvidenceView: View>: View {
             if item.reply != nil || detail.status != .reply {
                 VStack(alignment: .leading, spacing: 8) {
                     QuestionLines(question: item.question)
-                    if let reply = item.reply, let text = detail.visibleText(of: reply) {
-                        Text(text)
+                    if let reply = item.reply {
+                        ReplyLines(lines: detail.replyLines(reply))
                     }
                 }
             }

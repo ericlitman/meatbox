@@ -350,8 +350,8 @@ struct ClarificationList: View {
             let exchange = clarifications[index]
             Divider()
             QuestionLines(question: exchange.question)
-            if let text = exchange.reply.flatMap(request.visibleReplyText) {
-                Text(text)
+            if let reply = exchange.reply {
+                ReplyLines(lines: request.replyLines(reply))
             } else if request.awaitsReply(to: exchange) {
                 Label("Waiting for reply", systemImage: "clock")
             }

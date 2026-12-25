@@ -175,6 +175,10 @@ public struct ClarificationReply: Codable, Equatable, Sendable {
     public let questionEventId: EventId
     public let text: String
     @OmitEmpty public private(set) var markAnswers: [MarkAnswer] = []
+
+    func lines(text: String?) -> [String] {
+        markAnswers.map { "\($0.number) · \($0.text)" } + (text.map { [$0] } ?? [])
+    }
 }
 
 public struct MarkAnswer: Codable, Equatable, Sendable {

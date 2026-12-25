@@ -334,6 +334,14 @@ struct QuestionLines: View {
     }
 }
 
+struct ReplyLines: View {
+    let lines: [String]
+
+    var body: some View {
+        ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
+    }
+}
+
 struct ProjectMuteButton: View {
     let store: InboxStore
     let project: ProjectId

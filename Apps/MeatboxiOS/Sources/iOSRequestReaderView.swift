@@ -223,8 +223,8 @@ extension IOSRequestReaderView {
             ForEach(clarifications.indices, id: \.self) { index in
                 let clarification = clarifications[index]
                 QuestionLines(question: clarification.question).font(.headline)
-                if let text = clarification.reply.flatMap(request.visibleReplyText) {
-                    Text(text)
+                if let reply = clarification.reply {
+                    ReplyLines(lines: request.replyLines(reply))
                 }
             }
         }

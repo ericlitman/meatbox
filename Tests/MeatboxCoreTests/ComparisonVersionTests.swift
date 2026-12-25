@@ -141,9 +141,12 @@ private func answerRows() throws -> [Row] {
 @Test(arguments: ["Redrawn", " Redrawn\n", "Moved it", " "], ["Redrawn", nil])
 func replyTextRepeatsNoSummary(reply: String, summary: String?) throws {
     let shown = reply == " " || (summary != nil && reply != "Moved it") ? nil : reply
-    let clarification = try asked(1, reply: reply)
+    let clarification = try asked(1, reply: reply,
+                                  answers: [MarkAnswer(number: 1, text: "Done")])
     let current = try Stored(revision: 2, afters: ["b"], clarifications: [clarification],
                              summary: summary).request()
     #expect(clarification.reply.flatMap(current.visibleReplyText) == shown)
+    #expect(clarification.reply
+        .map(current.replyLines) == ["1 · Done"] + (shown.map { [$0] } ?? []))
     #expect(current.versions(from: []).first?.exchanges.first?.reply == shown)
 }
