@@ -219,7 +219,7 @@ final class VisualReview {
         if let choice = annotations.selectedChoice, !canSelect(choice) {
             return nil
         }
-        guard versions.earlier == nil else { return nil }
+        guard earlierOnScreen == nil else { return nil }
         return annotations.answer(replyText: replyText, attachments: files)
     }
 
@@ -379,7 +379,7 @@ extension VisualReview {
 
     var displayedChoiceIds: [String] {
         if isBeforeAfter {
-            return versions.earlier == nil ? choices.map(\.id) : []
+            return earlierOnScreen == nil ? choices.map(\.id) : []
         }
         var seen: Set<Data> = []
         return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))

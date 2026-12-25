@@ -304,7 +304,7 @@ extension CanvasTools {
             review.tool = selected ? nil : tool
         }
         .buttonStyle(CanvasTool(active: selected))
-        .disabled(review.versions.earlier != nil)
+        .disabled(review.earlierOnScreen != nil)
         .help(help)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
