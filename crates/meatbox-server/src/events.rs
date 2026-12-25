@@ -455,17 +455,17 @@ fn covers(
     account: &Account,
     credential: &str,
     cid: &str,
-    new_project: Option<&str>,
+    project: Option<&str>,
 ) -> Result<()> {
     let covered: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM credentials WHERE account_id=?1 AND credential_id=?2
         AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
         AND (allow_all_projects OR NOT EXISTS(
-            SELECT project_id FROM requests WHERE account_id=?1 AND conversation_id=?3
-            UNION SELECT ?4 WHERE ?4 IS NOT NULL
+            SELECT project_id FROM requests WHERE ?4 IS NULL AND account_id=?1
+            AND conversation_id=?3 UNION SELECT ?4 WHERE ?4 IS NOT NULL
             EXCEPT SELECT project_id FROM credential_project_grants
             WHERE account_id=?1 AND credential_id=?2)))",
-        params![account.account_id, credential, cid, new_project, now()],
+        params![account.account_id, credential, cid, project, now()],
         |r| r.get(0),
     )?;
     if covered {
@@ -479,7 +479,7 @@ pub(super) fn consumer_active(
     conn: &Connection,
     account: &Account,
     cid: &str,
-    new_project: Option<&str>,
+    project: &str,
 ) -> Result<()> {
     let credential: Option<String> = conn
         .query_row(
@@ -490,7 +490,7 @@ pub(super) fn consumer_active(
         )
         .optional()?;
     credential.map_or(Ok(()), |credential| {
-        covers(conn, account, &credential, cid, new_project)
+        covers(conn, account, &credential, cid, Some(project))
     })
 }
 
@@ -536,7 +536,7 @@ pub(super) fn route(
     cid: &str,
     input: &Value,
     register: bool,
-    new_project: Option<&str>,
+    project: Option<&str>,
 ) -> Result<ReturnRoute> {
     let accepts_questions = workflow_route(conn, caller, cid, input)?;
     cid.parse::<meatbox_core::ConversationId>()
@@ -607,7 +607,7 @@ pub(super) fn route(
             && webhook == url
             && prior_accepts_questions == accepts_questions
         {
-            covers(conn, account, &credential, cid, new_project)?;
+            covers(conn, account, &credential, cid, project)?;
             return Ok(ReturnRoute {
                 route_revision: prior,
                 owner_consumer_id: consumer.parse().map_err(|_| INTERNAL)?,
@@ -639,6 +639,7 @@ pub(super) fn route(
             )
             .optional()?
             .ok_or(FORBIDDEN)?;
+        covers(conn, account, &credential, cid, None)?;
     }
     let route = ReturnRoute {
         route_revision: version,
@@ -672,7 +673,7 @@ pub(super) fn route(
         (Transport::Webhook, None) | (_, Some(_)) => return Err(INVALID),
         _ => {}
     }
-    covers(conn, account, &credential, cid, new_project)?;
+    covers(conn, account, &credential, cid, project)?;
     conn.execute(
         "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?,?)
             ON CONFLICT(account_id,conversation_id) DO UPDATE SET
@@ -716,7 +717,6 @@ pub(super) fn route(
             params![account.account_id, cid],
         )? {
             let mut r: DecisionRequest = serde_json::from_value(raw)?;
-            caller.project(r.identity.project_id.as_str())?;
             r.return_route = route.clone();
             inbox::save(conn, &r)?;
         }

@@ -184,12 +184,15 @@ impl<'a> Client<'a> {
         Ok(task.clone())
     }
 
-    pub fn thread(&mut self, thread: &str, project: &str) -> Result<Value> {
-        let modes = self.call(
+    pub fn modes(&mut self) -> Result<Value> {
+        self.call(
             "orchestrator_capabilities",
             json!({"environmentId":self.environment}),
             None,
-        )?;
+        )
+    }
+
+    pub fn read(&mut self, thread: &str) -> Result<Value> {
         let result = self.call(
             "t3_thread_read",
             json!({"environmentId":self.environment,
@@ -198,23 +201,34 @@ impl<'a> Client<'a> {
         )?;
         let t = &result["thread"];
         if t["threadId"] != thread
-            || t["projectId"] != project
-            || t["archived"] != false
-            || t["readOnly"] == true
-            || t["pendingRequestCount"].as_u64().is_none()
             || t.get("environmentId")
                 .is_some_and(|v| v != &self.environment)
-            || !permitted(t, &modes)
         {
             return Err(FORBIDDEN);
         }
         Ok(t.clone())
+    }
+
+    pub fn thread(&mut self, thread: &str, project: &str) -> Result<Value> {
+        let modes = self.modes()?;
+        let t = self.read(thread)?;
+        if t["projectId"] != project || !writable(&t, &modes) {
+            return Err(FORBIDDEN);
+        }
+        Ok(t)
     }
 }
 
 pub(super) fn verify(grant: Grant) -> Result<()> {
     let environment = grant.environment_id.clone();
     Client::open(grant, &environment, None).map(drop)
+}
+
+pub(super) fn writable(thread: &Value, limit: &Value) -> bool {
+    thread["archived"] == false
+        && thread["readOnly"] != true
+        && thread["pendingRequestCount"].is_u64()
+        && permitted(thread, limit)
 }
 
 pub(super) fn permitted(thread: &Value, limit: &Value) -> bool {

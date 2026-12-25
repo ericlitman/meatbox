@@ -127,21 +127,53 @@ pub(super) fn load_with_publication(
     caller: &Credential,
     rid: &str,
 ) -> Result<(DecisionRequest, bool)> {
-    let (raw, published, publisher_id): (String, bool, String) = conn
+    let (request, published) = find(conn, account, rid)?;
+    caller.project(request.identity.project_id.as_str())?;
+    visible(caller, request, published)
+}
+
+pub(super) fn load_without_project_check(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: &str,
+) -> Result<DecisionRequest> {
+    let (request, published) = find(conn, account, rid)?;
+    Ok(visible(caller, request, published)?.0)
+}
+
+fn find(conn: &Connection, account: &Account, rid: &str) -> Result<(DecisionRequest, bool)> {
+    let (raw, published): (String, bool) = conn
         .query_row(
-            "SELECT request_json,published,publisher_id FROM active_requests
+            "SELECT request_json,published FROM active_requests
             WHERE account_id=? AND request_id=?",
             params![account.account_id, rid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or(MISSING)?;
-    let request: DecisionRequest = serde_json::from_str(&raw)?;
-    caller.project(request.identity.project_id.as_str())?;
-    if !published && !caller.sees_unpublished(&publisher_id) {
+    Ok((serde_json::from_str(&raw)?, published))
+}
+
+fn visible(
+    caller: &Credential,
+    request: DecisionRequest,
+    published: bool,
+) -> Result<(DecisionRequest, bool)> {
+    if !published && !caller.sees_unpublished(request.authority.publisher_id.as_str()) {
         return Err(MISSING);
     }
     Ok((request, published))
+}
+
+pub(super) fn t3_origin(conn: &Connection, account: &Account, rid: &str) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT coalesce(q.t3_project_id,o.t3_project_id) FROM requests o
+        LEFT JOIN t3_installation_requests q USING(request_id)
+        WHERE o.account_id=? AND o.request_id=?",
+        params![account.account_id, rid],
+        |r| r.get(0),
+    )?)
 }
 
 fn conflict(code: &'static str, request: &DecisionRequest) -> Error {
@@ -152,14 +184,14 @@ fn conflict(code: &'static str, request: &DecisionRequest) -> Error {
     )
 }
 
-fn revision_number(value: &Value) -> Result<u32> {
+pub(super) fn revision_number(value: &Value) -> Result<u32> {
     value
         .as_u64()
         .and_then(|v| v.try_into().ok())
         .ok_or(INVALID)
 }
 
-pub(super) fn check_expiry(r: &DecisionRequest) -> Result<()> {
+fn check_expiry(r: &DecisionRequest) -> Result<()> {
     let at = clock()?;
     if r.revision.expires_at.is_some_and(|end| at >= end) {
         return Err(conflict("expired", r));
@@ -178,6 +210,14 @@ fn check_revision(r: &DecisionRequest, revision: u32) -> Result<()> {
         return Err(conflict("already_terminal", r));
     }
     check_expiry(r)
+}
+
+pub(super) fn check_staged(r: &DecisionRequest, revision: u32) -> Result<()> {
+    check_revision(r, revision)?;
+    if r.revision.state != RequestState::Staged {
+        return Err(conflict("not_staged", r));
+    }
+    Ok(())
 }
 
 fn check_request(rid: &str, body: &core::RequestId) -> Result<()> {
@@ -510,8 +550,29 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
 
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
+    let claimed = input["t3ProjectId"].as_str().map(str::to_owned);
+    let t3 = input["returnRoute"]["verifiedConversationLink"]
+        .as_str()
+        .is_some_and(core::ThreadUrl::is_t3);
+    let granted = t3 && claimed.is_none() && auth.has_t3_grant().await?;
     auth.run(move |conn, account, caller| {
-        Ok(Json(create_request(conn, account, caller, input, None, false)?).into_response())
+        let mut result = create_request(conn, account, caller, input, None, false)?;
+        if result["routeReady"] == false {
+            let route = &result["request"]["returnRoute"];
+            let issue = t3_binding::route_issue(
+                conn,
+                account,
+                caller,
+                route["verifiedConversationLink"].as_str().ok_or(INTERNAL)?,
+                result["projectId"].as_str().ok_or(INTERNAL)?,
+                claimed.as_deref(),
+                granted,
+            )?;
+            if let Some(issue) = issue {
+                result["routeIssue"] = issue;
+            }
+        }
+        Ok(Json(result).into_response())
     })
     .await
 }
@@ -538,13 +599,8 @@ pub(super) fn create_request(
         if let Some(mut response) = replay.read(conn, "replayed")? {
             if response["published"] == false {
                 let rid = response["requestId"].as_str().ok_or(INTERNAL)?;
-                let current = load(conn, account, caller, rid)?;
-                let (published, origin): (bool, Option<String>) = conn.query_row(
-                    "SELECT published,t3_project_id FROM active_requests
-                    WHERE account_id=? AND request_id=?",
-                    params![account.account_id, rid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
+                let (current, published) = load_with_publication(conn, account, caller, rid)?;
+                let origin = t3_origin(conn, account, rid)?;
                 response = receipt(&current);
                 response["replayed"] = json!(true);
                 response["warnings"] = json!(
@@ -624,7 +680,7 @@ pub(super) fn create_request(
     }
     events::workflow_route(conn, caller, conversation, &routing)?;
     let route = if check {
-        events::consumer_active(conn, account, conversation, Some(&project.project_id))?;
+        events::consumer_active(conn, account, conversation, &project.project_id)?;
         serde_json::from_value(input["returnRoute"].clone()).map_err(|_| INVALID)?
     } else {
         events::route(
@@ -740,12 +796,11 @@ pub(super) fn publish_request(
         ensure_links(&mut response, &account.account_id)?;
         return Ok(response);
     }
-    check_revision(&r, revision_number(&input["revision"])?)?;
-    if r.revision.state != RequestState::Staged {
-        return Err(conflict("not_staged", &r));
-    }
+    check_staged(&r, revision_number(&input["revision"])?)?;
+    let project = r.identity.project_id.as_str().to_owned();
     if input["returnRoute"].is_null() {
-        events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
+        let conversation = r.identity.conversation_id.as_str();
+        events::consumer_active(conn, account, conversation, &project)?;
     } else {
         r.return_route = events::route(
             conn,
@@ -754,15 +809,11 @@ pub(super) fn publish_request(
             r.identity.conversation_id.as_str(),
             &input["returnRoute"],
             false,
-            None,
+            Some(&project),
         )?;
     }
     if let Some(link) = t3_link(&r.return_route) {
-        let origin: Option<String> = conn.query_row(
-            "SELECT t3_project_id FROM requests WHERE account_id=? AND request_id=?",
-            params![account.account_id, rid],
-            |r| r.get(0),
-        )?;
+        let origin = t3_origin(conn, account, &rid)?;
         if !matches!(r.interaction, InteractionSpec::Artifact(_))
             && !t3_binding::ready(
                 conn,
@@ -770,7 +821,7 @@ pub(super) fn publish_request(
                 caller,
                 r.identity.conversation_id.as_str(),
                 link,
-                r.identity.project_id.as_str(),
+                &project,
                 origin.as_deref(),
             )?
         {
@@ -784,7 +835,6 @@ pub(super) fn publish_request(
         return Err(Error::validation(issues));
     }
     save_publication(conn, &r)?;
-    let project = r.identity.project_id.as_str().to_owned();
     replay.save(conn, &project, receipt(&r))
 }
 
@@ -979,17 +1029,16 @@ pub(super) fn revise_request(
         ));
     }
     if state != RequestState::Staged {
-        events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
+        events::consumer_active(
+            conn,
+            account,
+            r.identity.conversation_id.as_str(),
+            r.identity.project_id.as_str(),
+        )?;
     }
     if state == RequestState::Open && matches!(r.interaction, InteractionSpec::Artifact(_)) {
         if let Some(link) = t3_link(&r.return_route) {
-            let origin: Option<String> = conn.query_row(
-                "SELECT coalesce(q.t3_project_id,o.t3_project_id) FROM requests o
-                 LEFT JOIN t3_installation_requests q USING(request_id)
-                 WHERE o.request_id=?",
-                [rid],
-                |row| row.get(0),
-            )?;
+            let origin = t3_origin(conn, account, rid)?;
             if !t3_binding::ready(
                 conn,
                 account,

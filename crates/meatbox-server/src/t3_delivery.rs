@@ -13,7 +13,7 @@ pub(super) fn authorized(conn: &Connection, event: &str, version: u32) -> Result
         JOIN conversation_routes c USING(account_id,conversation_id)
         JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
         JOIN t3_installations i USING(account_id,installation_id)
-        JOIN t3_installation_projects p USING(account_id,installation_id,t3_project_id,project_id)
+        JOIN t3_installation_projects p USING(account_id,installation_id,t3_project_id)
         JOIN credentials a ON a.credential_id=e.credential_id AND a.account_id=e.account_id
         JOIN credentials agent ON agent.credential_id=i.credential_id
         AND agent.account_id=i.account_id
@@ -23,11 +23,13 @@ pub(super) fn authorized(conn: &Connection, event: &str, version: u32) -> Result
         AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?3)
         AND (a.allow_all_projects OR EXISTS(SELECT 1 FROM credential_project_grants g
         WHERE g.credential_id=e.credential_id AND g.project_id=e.project_id))
+        AND EXISTS(SELECT 1 FROM t3_installation_projects x WHERE x.account_id=i.account_id
+        AND x.installation_id=i.installation_id AND x.project_id=e.project_id)
         AND NOT EXISTS(SELECT 1 FROM requests o WHERE o.account_id=e.account_id
-        AND o.request_id=e.request_id AND o.t3_project_id<>p.t3_project_id)
+        AND o.request_id=e.request_id AND o.t3_project_id<>b.t3_project_id)
         AND NOT EXISTS(SELECT 1 FROM t3_installation_requests q WHERE q.request_id=e.request_id
         AND (q.installation_id<>i.installation_id OR q.t3_project_id IS NOT NULL
-        AND q.t3_project_id<>p.t3_project_id)))",
+        AND q.t3_project_id<>b.t3_project_id)))",
         params![event, version, now()],
         |r| r.get(0),
     )?)
