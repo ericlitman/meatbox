@@ -149,7 +149,8 @@ struct AttachedCardMeasurement: View {
             let document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
             VStack(alignment: .leading, spacing: 16) {
                 BuildEntry(engine: DeviceCheckEngine(spec: spec, document: document),
-                           observed: .constant(""), writable: true)
+                           writable: true, edit: { _ in })
+                    .insetOptionSurface()
                 ForEach(spec.checks, id: \.id) { check in
                     VStack(alignment: .leading, spacing: 8) {
                         BuildResultFields(

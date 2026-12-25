@@ -308,7 +308,7 @@ def summarize(bombadil, out):
                         "subset": source["chosen"],
                         "rank": source["ranked"],
                         "rate": source["rated"],
-                        "build_check": source["passed"] and (origin, "12.4") in edited,
+                        "build_check": source["passed"],
                     }[origin]
                     entered = card == successor
                 if entered:

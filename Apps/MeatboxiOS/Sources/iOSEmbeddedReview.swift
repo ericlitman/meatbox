@@ -41,24 +41,36 @@ extension IOSRequestReaderView {
         return { await submit($0, for: target, correcting: replacing) }
     }
 
+    @ViewBuilder var footer: some View {
+        if kind == .buildCheck, let session = correction ?? session {
+            let (replacing, target) = (correcting ? base : nil, request)
+            DeviceCheckiOSFooterView(request: request, session: session, inline: inline,
+                                     allowLiveActivity: allowLiveActivity,
+                                     correcting: $correcting, sending: $sending,
+                                     disposition: $buildDisposition, message: $buildMessage,
+                                     submit: { try await settle($0, for: target,
+                                                                correcting: replacing) })
+        } else {
+            IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, inline: inline,
+                                  correcting: $correcting, sending: $sending, submit: delivery)
+        }
+    }
+
     private func ask(_ message: AskBackComposerModel) {
         let target = request
         perform { try await $0.askBack(message, for: target) }
     }
 
     @ViewBuilder private var study: some View {
-        let (correcting, target, deliver) = (correcting, request, delivery)
-        let replacing = correcting ? base : nil
+        let (correcting, deliver) = (correcting, delivery)
         let submit: (AnswerPayload) -> Void = { answer in Task { await deliver(answer) } }
         if let session = correction ?? session {
             switch request.interaction {
             case .buildCheck:
                 DeviceCheckiOSView(request: request, session: session,
                                    store: store.engine.drafts, transport: transport,
-                                   writable: editable, correcting: correcting,
-                                   allowLiveActivity: allowLiveActivity,
-                                   submit: { try await settle($0, for: target,
-                                                              correcting: replacing) })
+                                   writable: editable, sending: sending,
+                                   allowLiveActivity: allowLiveActivity)
             case .rank:
                 BlindStudyView(request: request, store: files, session: session,
                                writable: editable, correcting: correcting, submit: submit)
