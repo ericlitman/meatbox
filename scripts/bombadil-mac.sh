@@ -10,7 +10,8 @@ FIXTURE_TOOL="$SCRIPT_DIR/bombadil/mac-fixtures.py"
 WALKTHROUGH_MANIFEST="$REPO_ROOT/fixtures/synthetic/walkthrough/manifest.json"
 EXPECTED_BOMBADIL_VERSION="bombadil 0.9.0"
 LOCAL_ENDPOINT="http://127.0.0.1:7420"
-LOCK_PATH="${TMPDIR:-/tmp}/meatbox-bombadil-$(id -u).lock"
+ACCOUNT_HOME="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+TURN_SLOT="$ACCOUNT_HOME/.cache/test-mac-run/slot"
 
 DISPOSABLE_ACCOUNT=0
 DOCTOR_ONLY=0
@@ -36,7 +37,6 @@ RECOVERY_LIMIT="20s"
 OUT_DIR=""
 
 WORK_TMP=""
-LOCK_HELD=0
 BOOTSTRAP_PID=""
 SEED_HELPER_PID=""
 SEED_FIFO_OPEN=0
@@ -72,12 +72,43 @@ Options:
   --out <dir>           Empty directory for traces and summary
                         (default: unique temp dir)
   -h, --help            Show this help message
+
+Exit status:
+  64  Over SSH without a test-mac-run turn. Nothing ran.
+  75  Another run holds this Mac. Nothing ran.
 EOF
 }
 
 die() {
   printf 'bombadil-mac.sh: %s\n' "$*" >&2
   exit 1
+}
+
+in_turn() {
+  local pid=$$ pids=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    pids="$pids,$pid"
+    pid="$(ps -o ppid= -p "$pid" | tr -d ' ')"
+  done
+  [ -n "$(/usr/sbin/lsof -w -t -a -p "${pids#,}" -- "$TURN_SLOT" 2>/dev/null || true)" ]
+}
+
+take_turn() {
+  if in_turn; then return 0; fi
+  if [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
+    printf 'bombadil-mac.sh: take a turn first: test-mac-run <host> <label> -- <command>\n' >&2
+    exit 64
+  fi
+  mkdir -p "$(dirname "$TURN_SLOT")"
+  exec 9>>"$TURN_SLOT"
+  local rc=0 holder
+  /usr/bin/lockf -s -t 0 9 || rc=$?
+  if [ "$rc" -eq 75 ]; then
+    holder="$(cat "$TURN_SLOT")"
+    printf 'bombadil-mac.sh: busy (%s)\n' "${holder:-another run}" >&2
+  fi
+  if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+  printf 'bombadil-mac.sh since %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$TURN_SLOT"
 }
 
 while [ $# -gt 0 ]; do
@@ -170,6 +201,8 @@ fi
 if [ "$MODE" = fuzz ] && [ "$EXPLICIT_SPEC" = 1 ]; then
   die "--spec requires --reproduce or --shrink"
 fi
+
+take_turn || exit $?
 
 unset MEATBOX_STATE_DIR MEATBOX_URL MEATBOX_TOKEN
 
@@ -411,7 +444,7 @@ run_doctor() {
     fi
     check_cmd+=("$DRIVER_BIN" --check-access)
     local access
-    if access="$("${check_cmd[@]}")"; then
+    if access="$(exec 9>&-; "${check_cmd[@]}")"; then
       if [[ "$access" == *"Screen Recording access granted"* ]]; then
         if [ "$MODE" != fuzz ]; then SCREENSHOTS=1; fi
       elif [ "$SCREENSHOTS" -eq 1 ]; then
@@ -474,10 +507,6 @@ cleanup() {
   fi
   if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
     python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$WORK_TMP"
-  fi
-  if [ "$LOCK_HELD" -eq 1 ]; then
-    rmdir "$LOCK_PATH"
-    LOCK_HELD=0
   fi
 }
 
@@ -559,7 +588,7 @@ resolve_or_build_app() {
     local derived="$WORK_TMP/DerivedData"
     if [ "$SPEC" != fixtures ]; then
       printf 'Building meatbox-cli...\n'
-      (cd -- "$REPO_ROOT" && cargo build --release -p meatbox-cli)
+      (cd -- "$REPO_ROOT" && cargo build --release -p meatbox-cli) 9>&-
     fi
     printf 'Building unsigned MeatboxMac...\n'
     (
@@ -575,7 +604,7 @@ resolve_or_build_app() {
         PROVISIONING_PROFILE_SPECIFIER="" \
         MEATBOX_BUNDLE_PREFIX=com.meatbox \
         build
-    ) >"$OUT_DIR/build.log" 2>&1 || {
+    ) 9>&- >"$OUT_DIR/build.log" 2>&1 || {
       tail -n 60 "$OUT_DIR/build.log" >&2
       die "unsigned MeatboxMac build failed (see $OUT_DIR/build.log)"
     }
@@ -698,7 +727,7 @@ with_seed_helper() {
   mkfifo "$fifo" || return 1
   exec 3<>"$fifo"
   SEED_FIFO_OPEN=1
-  "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$fifo" 3>&- >/dev/null 2>"$log" &
+  "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$fifo" 3>&- 9>&- >/dev/null 2>"$log" &
   SEED_HELPER_PID=$!
   wait_until_ready "$SEED_HELPER_PID" "$log" 20 local_server_healthy || rc=1
   if [ "$rc" -eq 0 ]; then
@@ -728,10 +757,10 @@ bootstrap_and_seed() {
     printf 'Bootstrapping disposable local Meatbox account...\n'
     if [ -n "$GUI_WRAPPER" ]; then
       "$GUI_WRAPPER" /usr/bin/env "T3CODE_HOME=$WORK_TMP/no-t3" "$APP_EXEC" \
-        </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+        9>&- </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
     else
       /usr/bin/env "T3CODE_HOME=$WORK_TMP/no-t3" "$APP_EXEC" \
-        </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+        9>&- </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
     fi
     BOOTSTRAP_PID=$!
 
@@ -748,7 +777,7 @@ bootstrap_and_seed() {
 }
 
 start_recovery_stub() {
-  python3 - "$OUT_DIR/recovery-stub.jsonl" <<'PY' &
+  python3 - "$OUT_DIR/recovery-stub.jsonl" 9>&- <<'PY' &
 import json
 import sys
 import time
@@ -781,7 +810,7 @@ PY
 }
 
 summarize_traces() {
-  python3 - "$BOMBADIL_BIN" "$OUT_DIR" <<'PY'
+  python3 - "$BOMBADIL_BIN" "$OUT_DIR" 9>&- <<'PY'
 import collections
 import json
 import re
@@ -1089,7 +1118,7 @@ build_driver_cmd() {
 
 run_bombadil() {
   if [ "$1" = fuzz ] && [ "$SWARM" -eq 1 ]; then set -- "$@" --swarm; fi
-  "$BOMBADIL_BIN" external "$@" -- "${DRIVER_CMD[@]}" &
+  "$BOMBADIL_BIN" external "$@" -- "${DRIVER_CMD[@]}" 9>&- &
   BOMBADIL_PID=$!
   BOMBADIL_RC=0
   wait "$BOMBADIL_PID" || BOMBADIL_RC=$?
@@ -1205,9 +1234,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir "$LOCK_PATH" 2>/dev/null || die "another run holds $LOCK_PATH"
-LOCK_HELD=1
-
 run_doctor || die "preflight doctor checks failed"
 
 if [ -z "$OUT_DIR" ]; then
@@ -1269,7 +1295,7 @@ if [ "$MODE" != fuzz ]; then
   stop_pid "$STUB_PID"
   STUB_PID=""
   if [ -f "$NEW_TRACE" ]; then
-    "$BOMBADIL_BIN" trace --screenshots "$OUT_DIR/screenshots" "$NEW_TRACE" ||
+    "$BOMBADIL_BIN" trace --screenshots "$OUT_DIR/screenshots" "$NEW_TRACE" 9>&- ||
       printf 'Screenshot extraction failed for %s\n' "$NEW_TRACE" >&2
   fi
   if ! check_survivors && [ "$BOMBADIL_RC" -eq 0 ]; then die "host not clean after $MODE"; fi
@@ -1285,7 +1311,8 @@ SURVIVOR_RC=0
 check_survivors || SURVIVOR_RC=1
 if [ "$SPEC" = fixtures ]; then
   SUMMARY_RC=0
-  python3 "$FIXTURE_TOOL" summarize --bombadil "$BOMBADIL_BIN" --out "$OUT_DIR" || SUMMARY_RC=$?
+  python3 "$FIXTURE_TOOL" summarize --bombadil "$BOMBADIL_BIN" --out "$OUT_DIR" 9>&- ||
+    SUMMARY_RC=$?
   if [ "$BOMBADIL_RC" -ne 0 ]; then exit "$BOMBADIL_RC"; fi
   if [ "$SURVIVOR_RC" -ne 0 ]; then die "Meatbox still running or probe failed"; fi
   exit "$SUMMARY_RC"

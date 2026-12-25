@@ -109,11 +109,13 @@ scripts/bombadil-mac.sh --doctor
 
 `scripts/bombadil-mac.sh` discovers `bombadil` and `bombadil-macos` on `PATH` automatically (overridable via `--bombadil`/`BOMBADIL` and `--driver`/`BOMBADIL_MACOS_DRIVER`), so both flags can be omitted when those binaries are installed on `PATH` (for example in `~/.local/bin`). `--gui-wrapper` (or `BOMBADIL_GUI_WRAPPER`) has no automatic `PATH` lookup and must be an executable file path (for example `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"`).
 
-When running over SSH into `<test-host>`, pass an executable GUI session wrapper path from `bombadil-drivers` (and `--bombadil`/`--driver` only if those binaries are not on `PATH`):
+On `<test-host>`, take a turn and pass an executable GUI session wrapper path from `bombadil-drivers` (and `--bombadil`/`--driver` only if those binaries are not on `PATH`):
 
 ```sh
-scripts/bombadil-mac.sh --doctor \
-  --gui-wrapper "$(command -v bombadil-run-in-gui-session)"
+test-mac-run <test-host> <label> -- /bin/bash -c '
+  export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  cd <synced-dir> && scripts/bombadil-mac.sh --doctor \
+    --gui-wrapper "$HOME/.local/bin/bombadil-run-in-gui-session"'
 ```
 
 Doctor checks:
@@ -137,7 +139,9 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 - Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account, or on any host whose `~/.meatbox` or `com.meatbox.mac` defaults belong to a real Meatbox setup or hold a real publisher profile. Never pass `--disposable-account` on such a host. Build release `meatbox-cli` and unsigned `MeatboxMac` on `<build-host>`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `<test-host>`, and pass `--app <path/to/Meatbox.app>` and `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` under `caffeinate -u -i -d -s` so the display stays unlocked during the run.
 - Pass `--disposable-account` to `scripts/bombadil-mac.sh`. The script refuses to launch without it and refuses to start if `Meatbox`, `meatbox serve`, or any port `7420` listener is already active. It checks again after the build, before it launches anything.
-- One run at a time per macOS user: the script holds `${TMPDIR:-/tmp}/meatbox-bombadil-<uid>.lock` until it exits. If a killed run leaves the directory behind, remove it after confirming no run is active.
+- Run every check on `<test-host>`, including checks you drive by hand, as `test-mac-run <test-host> <label> -- <command>`. It waits for the turn, so add no retry loop. The turn ends with its caller, so keep the caller running until the check is done.
+- Copy scripts to `<test-host>` first, because the command's stdin is `/dev/null`. Put synced apps under `/tmp`, where the next turn clears what a killed one left running.
+- `scripts/bombadil-mac.sh` exits 75 when another run holds the Mac and 64 over SSH without a turn. Nothing ran in either case. The Test Mac section of the `ericlitman/skills` README lists the exit codes of `test-mac-run`.
 - Use a fresh empty `--out` directory for every campaign, replay and shrink. Omit it to allocate a unique temporary directory.
 - The script unsets `MEATBOX_STATE_DIR`, `MEATBOX_URL`, and `MEATBOX_TOKEN` at startup, so the app, its helper, and the seeding CLI share `~/.meatbox`.
 - Omit `--app` to build `cargo build --release -p meatbox-cli` (the build embeds `target/release/meatbox` before `target/debug/meatbox`) and an unsigned `MeatboxMac` (`CODE_SIGNING_ALLOWED=NO`, isolated temp `DerivedData`, no local signing overrides) and verify both `Contents/Helpers/meatbox` and `Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox` exist. Pass `--app <path>` to test a prebuilt `Meatbox.app`.
@@ -232,40 +236,51 @@ Proof standards:
 `scripts/bombadil-mac.sh` installs `EXIT`, `INT`, and `TERM` traps before starting any process:
 
 - Sends `SIGTERM` only to PIDs started by the script (Bombadil, bootstrap app, managed helper or recovery stub) and waits for each to exit. Never uses broad `pkill` or `SIGKILL`.
-- Removes only its temporary scratch directory (`WORK_TMP`) and its lock. Never deletes `<output-dir>`.
+- Removes only its temporary scratch directory (`WORK_TMP`). Never deletes `<output-dir>`. The kernel releases its hold on the Mac when it exits or dies.
 - Between phases and after recovery, waits while the only remaining processes are orphaned `meatbox serve` helpers finishing their stdin-EOF shutdown. Any `Meatbox` process, any other `meatbox serve` process, or any port `7420` listener fails the run, and Bombadil's exit code takes precedence.
 
-To verify clean state manually after a disposable account run:
+To verify clean state manually after a disposable account run (on `<test-host>`, in a turn):
 
 ```sh
 lsof -w -nP -iTCP:7420 -sTCP:LISTEN
 scripts/bombadil-mac.sh --doctor
 ```
 
-## Nightly fuzzing triage
+## Main and nightly runs
 
-For unattended nightly runs on a dedicated disposable macOS test host:
+Run the smoke test on the newest `origin/main` from a checkout on `<build-host>`:
 
-1. Verify the checkout is clean on `main`, run `git fetch origin main` and `git merge --ff-only origin/main`, and confirm `HEAD` equals `origin/main`. Never switch branches, stash, reset, kill unrelated processes, or remove another run's lock.
-2. Run the 10-minute campaign, passing `--gui-wrapper <executable-path>` when outside the interactive Aqua console:
+```sh
+scripts/smoke-main.sh <test-host> 2m --if-new
+scripts/smoke-main.sh <test-host> 10m
+```
+
+The first form runs after merges. It exits 0 without output when `origin/main` is already tested or
+another run is active, so merges that land during a run share the next one. The second form is the
+nightly run. It waits for an active run and then always tests.
+
+The script builds `origin/main` in a temporary worktree, copies the app to `<test-host>`, and runs
+the campaign and a post-run `--doctor` in one `test-mac-run` turn. A pass needs exit 0 from both,
+which requires nonzero `States`, `Violations: 0` and every coverage flag set to `yes`. The last
+stage line says what happened:
+
+- `stage=pass`: the commit is recorded as the last clean run.
+- `stage=build` or `stage=smoke`: main failed. The commits since the last clean run follow. A smoke
+  failure, including preflight and seeding, keeps its files on `<test-host>` at `artifacts=`.
+- `stage=low-disk` or `stage=connection`: nothing was tested. The next run tries again.
+
+For `stage=build` or `stage=smoke`:
+
+1. Inspect any failing trace with `bombadil trace --json <trace>`.
+2. Search live for the open issue titled `Smoke test fails on main`:
 
    ```sh
-   scripts/bombadil-mac.sh --disposable-account --duration 10m --run-limit 60s
+   linear-pp-cli issues search "Smoke test fails on main" --team MEAT --data-source live --agent
    ```
 
-   Preserve the campaign exit status, and always run `scripts/bombadil-mac.sh --doctor` afterward (with the same `--gui-wrapper` if used) even if the campaign failed.
-3. Require all of the following for a pass:
-   - Campaign exit `0` and post-run `--doctor` exit `0`.
-   - Valid `summary.txt` with non-zero `States`, `Violations: 0`, and every coverage flag set to `yes`.
-4. Treat any non-zero exit, missing coverage, teardown failure, or pre-trace failure (lock, preflight, build, or seeding) as a failure:
-   - Inspect failing traces with `bombadil trace --json <trace>` when present.
-   - Search Linear live before filing to avoid duplicates:
-
-     ```sh
-     linear-pp-cli issues search "<symptom>" --team MEAT --data-source live --agent
-     ```
-
-   - Update a matching open issue, or create a new `MEAT` issue containing the tested SHA, failing stage, exact command, campaign and `--doctor` exit statuses, `summary.txt` or diagnostic output, and artifact paths.
+3. Update that issue, or create it with that exact title if none is open. Include the tested SHA,
+   stage, exit status, `summary.txt` or diagnostic output, artifact path and the commits since the
+   last clean run.
 
 ### Replay, shrink and screenshots
 
