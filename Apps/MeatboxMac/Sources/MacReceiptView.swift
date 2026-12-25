@@ -35,7 +35,7 @@ extension MacSurface {
         } else {
             nil
         }
-        return ConversationLink(request: request, window: {
+        return ConversationLink(request: request, server: workspace.serverName, window: {
             guard self.selection == request.identity.requestId else { return nil }
             return self.workspace.coordinator?.panel.hostingWindow
         }, prepare: save, opened: {

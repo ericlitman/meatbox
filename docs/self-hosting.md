@@ -216,17 +216,38 @@ send, only the same direct grant may replay the same message key. A changed gran
 environment or replaced route can leave the event on hold. Use authenticated event detail
 to inspect the receipt and handle the event once before acknowledgement.
 
-### Linux credentials
+### Connect the server to T3 Code
 
-Use a separate OAuth authorization-code grant with PKCE for the T3 MCP endpoint. Forward
-the loopback callback over SSH when authorizing a headless host. Have the OAuth client
-emit one JSON object directly into `systemd-creds encrypt` on standard input. Include
-`environmentId` for the direct server, `endpoint` ending in `/mcp`, `token`, `expiresAt` in
-Unix seconds and a new `grantGeneration` UUID for every authorization. Keep the bearer
-out of files, shell arguments, environment variables and logs.
+The server needs its own T3 grant to open conversations and deliver directly. On the server
+host, open T3 Code and run:
 
 ```sh
-systemd-creds encrypt --name=meatbox-t3 - /etc/credstore.encrypted/meatbox-t3
+meatbox setup t3
+```
+
+This creates a 30-day T3 session, checks it against the local T3 Code and saves the grant for
+the service that the Mac app installed. macOS uses the login keychain. Linux uses an encrypted
+credential for the user service, needs systemd 258 or later and restarts the service. Run the
+command again before the grant expires. **Settings → T3 Code** on the Mac shows whether the
+server's grant works. To end an older grant, find it with `t3 auth session list` and run
+`t3 auth session revoke <session-id>`.
+
+For another secret store, pipe `meatbox setup t3 --stdout` into it and have the supervisor
+pipe the saved grant to `meatbox serve --t3-grant-stdin`. That server reads the grant once, so
+restart it after each renewal.
+
+### Linux credentials
+
+For your own system service, run `meatbox setup t3 --stdout` as the user that runs T3 Code
+and pipe the grant into `systemd-creds encrypt`. The command refuses to print to a terminal.
+Keep the grant out of plain files, shell arguments, environment variables and logs. Write a
+new file, then move it into place, so a failed renewal keeps the current grant.
+
+```sh
+set -o pipefail
+meatbox setup t3 --stdout \
+  | sudo systemd-creds encrypt --name=meatbox-t3 - /etc/credstore.encrypted/meatbox-t3.new \
+  && sudo mv /etc/credstore.encrypted/meatbox-t3.new /etc/credstore.encrypted/meatbox-t3
 ```
 
 Add this line to the service unit and restart the service.
@@ -237,6 +258,5 @@ LoadCredentialEncrypted=meatbox-t3:/etc/credstore.encrypted/meatbox-t3
 ```
 
 The worker reads `meatbox-t3` under systemd's `CREDENTIALS_DIRECTORY` on tmpfs or ramfs.
-For a foreground run, pipe the grant to `meatbox serve --t3-grant-stdin`. Replace the
-encrypted credential and restart on expiry or revocation. For a signed Mac use the
+Replace the encrypted credential and restart on expiry or revocation. For a signed Mac use the
 [Keychain handoff](signing-and-packaging.md#t3-delivery-on-mac).

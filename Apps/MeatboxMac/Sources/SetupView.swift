@@ -160,6 +160,10 @@ struct SetupView<Handle: View>: View {
         session.outcomes.isEmpty
     }
 
+    private var serverConnected: Bool {
+        session.workspace.t3Integration.server == .connected
+    }
+
     private var completion: some View {
         VStack(alignment: .leading, spacing: 14) {
             if paused {
@@ -170,7 +174,7 @@ struct SetupView<Handle: View>: View {
                 Label("No hosts configured", systemImage: "xmark.circle")
                     .font(Appearance.metadata).foregroundStyle(palette.problem)
                 Text("Setup failed").font(Appearance.question)
-            } else if session.outcomes.count > 1 {
+            } else if session.outcomes.count > 1 || !serverConnected {
                 Label("Some hosts need attention", systemImage: "exclamationmark.triangle")
                     .font(Appearance.metadata).foregroundStyle(palette.attention)
                 Text("Setup partially complete").font(Appearance.question)

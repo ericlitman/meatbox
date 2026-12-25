@@ -258,7 +258,7 @@ extension SetupServerView {
 
     private static let install = """
     \(LinkedHostSetup.pinnedInstall) && \\
-    "$HOME/.local/share/meatbox/bin/meatbox"
+    \(LinkedHostSetup.binary)
     """
     static let installer = install + " setup"
     private static let command = """

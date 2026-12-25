@@ -167,6 +167,28 @@ impl T3HarnessAdapter {
         (!trimmed.is_empty()).then(|| trimmed.into())
     }
 
+    pub fn home_mcp_endpoint() -> Option<String> {
+        let file = Self::home()?.join("userdata/server-runtime.json");
+        let runtime: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let mut url = url::Url::parse(runtime["origin"].as_str()?).ok()?;
+        let loopback = match url.host()? {
+            url::Host::Domain(name) => name == "localhost",
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+        };
+        if runtime["pid"].as_u64()? == 0
+            || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        url.set_path("/mcp");
+        Some(url.into())
+    }
+
     pub fn from_env() -> Self {
         let non_empty = |key: &str| env::var(key).ok().filter(|v| !v.trim().is_empty());
         Self {

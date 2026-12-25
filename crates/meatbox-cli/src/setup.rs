@@ -23,6 +23,14 @@ pub enum Setup {
         current: String,
     },
     RemoveHttps,
+    #[command(about = "Give this host's Meatbox server its own T3 Code grant")]
+    T3 {
+        #[arg(
+            long,
+            help = "Pipe the grant to your own secret store instead of saving it"
+        )]
+        stdout: bool,
+    },
     Server {
         #[arg(long)]
         approve: String,
@@ -78,6 +86,8 @@ impl Setup {
                 }
                 Ok(json!({"removed":true}))
             }
+            Self::T3 { stdout: true } => t3_grant::print(),
+            Self::T3 { stdout: false } => t3_grant::install(&state),
             Self::Https {
                 approve,
                 account_id,
@@ -163,6 +173,7 @@ impl Setup {
                     field(claim, "publicKeyEd25519")?,
                     &approve,
                 )?;
+                let _ = t3_grant::install(&state);
                 Ok(data)
             }
             Self::Publisher {

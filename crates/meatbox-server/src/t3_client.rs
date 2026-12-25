@@ -212,6 +212,11 @@ impl<'a> Client<'a> {
     }
 }
 
+pub(super) fn verify(grant: Grant) -> Result<()> {
+    let environment = grant.environment_id.clone();
+    Client::open(grant, &environment, None).map(drop)
+}
+
 pub(super) fn permitted(thread: &Value, limit: &Value) -> bool {
     let within = |key: &str, allowed: &[&str]| {
         let rank = |mode: &Value| allowed.iter().position(|s| mode == s);
