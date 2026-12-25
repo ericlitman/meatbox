@@ -11,6 +11,7 @@ declare global {
     meatboxAbout?: About
     meatboxRoom?: {
       moved(x: number, y: number, time: number): void
+      shove(ax: number, az: number): void
       lightsOut(): void
     }
   }
@@ -98,6 +99,7 @@ for (const event of ['pointerenter', 'pointerleave', 'focus', 'blur']) {
 
 window.meatboxRoom = {
   moved: panel.moved,
+  shove: panel.shove,
   lightsOut() {
     if (motion.matches) return
     document.body.classList.add('dark')
