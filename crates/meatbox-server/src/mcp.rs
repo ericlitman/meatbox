@@ -29,14 +29,12 @@ fn manifest_schema(revision: bool) -> Value {
         "projectDisplay":text,"provenance":text,"threadUrl":text,
         "sources":{"type":"array","items":source}}});
     let brief = json!({"type":"object",
-        "description":"Use HTML when layout or tables convey more than text or images. Image addresses using http, file, or relative paths fail validation. HTTPS image links pass with an advisory warning because they can change or disappear. Attach evidence images as files and use comparisons for before/after pairs. Do not embed large images. iPhone briefs are limited to 8 MiB.",
+        "description":"Use HTML when layout or tables convey more than text or images. Image addresses using http, file, or relative paths fail validation. HTTPS image links pass with an advisory warning because they can change or disappear. Attach evidence images as files and use comparisons for before/after pairs.",
         "properties":{
             "desktopPreferred":{"type":"boolean","description":
                 "Prefer desktop review. iOS renders HTML briefs directly."},
             "minimumWidthPt":{"type":"integer","description":
                 "Set the minimum width in points for Mac cards and inspector sheets."},
-            "mobileSummary":{"type":"string","description":
-                "Summarize the brief if the attachment exceeds the 8 MiB mobile limit."},
             "allowedFocusIds":{"type":"array","items":text,"description":
                 "List exact IDs for focus proposals. Use [] for none."}}});
     let attachment = json!({"type":"object",
