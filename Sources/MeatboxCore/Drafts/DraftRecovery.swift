@@ -157,13 +157,13 @@ public extension DecisionRequest {
 
     private func checkLines(_ spec: BuildCheckSpec, _ notes: SavedNotes) -> [String] {
         let words: [CheckStatus: String] = [.pass: "Pass", .fail: "Fail", .later: "Later"]
-        let build = notes.draft.observedBuild
-        guard build.hasText else { return [] }
-        let saved = notes.payloads(DeviceCheckEngine.CheckEntry.self)
-            .filter { $0.entry.build.utf8.elementsEqual(build.utf8) }
+        guard notes.draft.observedBuild.hasText else { return [] }
+        let engine = DeviceCheckEngine(spec: spec, document: notes.draft)
+        let build = engine.observedBuild
+        let saved = SavedNotes(draft: engine.document).payloads(DeviceCheckEngine.CheckEntry.self)
+            .filter { $0.entry.build.sameBytes(build) }
         let checks = current(notes) ? spec.checks.map { ($0.id, $0.label) }
             : saved.map { ($0.item.itemId, "Check unavailable") }
-        let engine = DeviceCheckEngine(spec: spec, document: notes.draft)
         return ["Build tested · \(build)"] + checks.compactMap { id, label in
             let result = engine.result(for: id, build: build)
             let shot = result.screenshot == nil ? nil : "Screenshot"
