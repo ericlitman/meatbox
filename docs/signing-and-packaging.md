@@ -215,6 +215,9 @@ Sparkle's `bin/generate_keys`, storing the private key as a secret and the publi
 the repository variable. The server must be upgraded before pushing a stable version tag,
 because installed Mac apps update themselves soon after the release publishes.
 
+A final `v*` tag builds, signs and uploads nothing until its commit has a passing status for all
+five items of the [release checklist](release-checklist.md). Prerelease tags need no checklist.
+
 TestFlight uploads run independently on stable version tags. Use an Apple Distribution
 certificate and App Store Connect profiles for `.ios`, `.ios.widgets` and
 `.ios.notification-service`. Enable production push and Associated Domains on both apps.
@@ -224,7 +227,9 @@ The archive uses `MEATBOX_IOS_NOTIFICATION_SERVICE_PROFILE` for the service prof
 
 A tag such as `v1.2.3-beta.1` gives the Mac app version `1.2.3` and skips TestFlight.
 Manual runs use the workspace version in `Cargo.toml`. To upload a prerelease, run
-TestFlight manually and optionally set `marketing_version` to a value such as `1.2.3`.
+TestFlight manually and optionally set `marketing_version` to a value such as `1.2.3`. Manual
+uploads set `testFlightInternalTestingOnly`, so builds for the Public Beta and the App Store must
+come from a final tag.
 
 ## Archive and export
 

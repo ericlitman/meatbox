@@ -13,6 +13,9 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: read
     outputs:
       marketing_version: ${{ steps.version.outputs.MARKETING_VERSION }}
       current_project_version: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
@@ -24,6 +27,11 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.marketing_version }}
         run: scripts/apple-signing.sh version >> "$GITHUB_OUTPUT"
+      - name: Require finished release checklist
+        if: github.event_name == 'push' && steps.version.outputs.PRERELEASE == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release-checklist.sh verify "$GITHUB_SHA"
   upload:
     needs: prepare
     if: needs.prepare.outputs.eligible == 'true'
@@ -169,6 +177,7 @@ jobs:
               plistlib.dump({
                   "method": "app-store-connect",
                   "destination": "upload",
+                  "testFlightInternalTestingOnly": os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch",
                   "signingStyle": "manual",
                   "signingCertificate": "Apple Distribution",
                   "teamID": os.environ["APPLE_TEAM_ID"],

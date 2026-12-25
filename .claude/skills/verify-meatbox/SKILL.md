@@ -32,8 +32,8 @@ flow, by hand. The files in [`features/`](./features/README.md#features) give ex
   state directory on a host with a real Meatbox setup.
 - **Push, iCloud and signing:** use a signed build on a real iPhone.
 
-The fuzz campaigns below cover the whole app. Run them nightly, at release, or for a ticket that
-changes them.
+The fuzz campaigns below cover the whole app. Run them nightly,
+[at release](../../../docs/release-checklist.md), or for a ticket that changes them.
 
 Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
 with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`
