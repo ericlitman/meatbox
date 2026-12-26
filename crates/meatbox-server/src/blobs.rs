@@ -931,7 +931,7 @@ pub(super) struct Inline {
     hex: String,
     size: u64,
     part: Option<PartFile>,
-    pub(super) bytes: Option<Vec<u8>>,
+    bytes: Vec<u8>,
 }
 
 pub(super) fn normalize(
@@ -975,11 +975,6 @@ pub(super) fn normalize(
             }
             _ => return Err(INVALID),
         };
-        let html = obj
-            .get("mediaType")
-            .and_then(Value::as_str)
-            .is_some_and(is_html_media_type);
-        let inline_bytes = html.then(|| bytes.clone());
         let hex = hex::encode(Sha256::digest(&bytes));
         let digest = format!("sha256:{hex}");
         let size = bytes.len() as u64;
@@ -1010,7 +1005,7 @@ pub(super) fn normalize(
             hex,
             size,
             part,
-            bytes: inline_bytes,
+            bytes,
         });
     }
     Ok(files)
@@ -1085,7 +1080,7 @@ pub(super) fn inspect_html_briefs(
         let bytes = inline
             .iter()
             .find(|f| f.hex == hex && f.size == media.byte_size)
-            .and_then(|f| f.bytes.clone())
+            .map(|f| f.bytes.clone())
             .or_else(|| {
                 if claimant.attachable_size(conn, hex).ok().flatten()
                     != Some(media.byte_size as i64)
