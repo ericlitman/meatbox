@@ -23,8 +23,8 @@ final class MacT3Integration {
     private(set) var server: ServerT3?
     private let store: any T3GrantStore
 
-    private func share(_ grant: T3Grant, server: T3Server, account: AccountId) {
-        try? store.delivery(grant, server: server, account: account)
+    private func share(_ grant: T3Grant, server: T3Server, account: AccountId) async {
+        try? await store.delivery(grant, server: server, account: account)
     }
 
     func checkServer(owner: HTTPInboxTransport?) async {
@@ -125,11 +125,13 @@ final class MacT3Integration {
     }
 
     private func execute(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
-        let local = Result {
+        let local = await Task {
             if action == .uninstall {
-                try LocalInstallation.skill("uninstall", binary: MacServiceHelperController.binary)
+                try await LocalInstallation.skill(
+                    "uninstall", binary: MacServiceHelperController.binary
+                )
             }
-        }
+        }.result
         guard let owner, let account = owner.accountId else {
             if action == .uninstall {
                 state = pending.isEmpty ? .unavailable : .pending
@@ -158,7 +160,7 @@ final class MacT3Integration {
     private func run(_ action: Action, owner: HTTPInboxTransport, file: URL) async throws {
         let server = try await T3Discovery.discover()
         if action == .uninstall, let account = owner.accountId {
-            try store.delivery(nil, server: server, account: account)
+            try await store.delivery(nil, server: server, account: account)
         }
         guard let grant = try store.read(server) else {
             state = pending.isEmpty ? .disconnected : .pending
@@ -181,7 +183,7 @@ final class MacT3Integration {
                 try await integration.sync()
                 try await rollout(integration, client: client, owner: owner)
                 if let account = owner.accountId {
-                    share(grant, server: server, account: account)
+                    await share(grant, server: server, account: account)
                 }
             }
             pending = integration.pending.sorted()
@@ -294,9 +296,11 @@ extension MacT3Integration {
             if pending.isEmpty || integration.outcomes.values.contains(.configured) {
                 state = .connected
                 if let grant = try? store.read(client.server) {
-                    share(grant, server: client.server, account: id)
+                    await share(grant, server: client.server, account: id)
                 }
-                try? LocalInstallation.skill("install", binary: MacServiceHelperController.binary)
+                try? await LocalInstallation.skill(
+                    "install", binary: MacServiceHelperController.binary
+                )
             } else {
                 state = .unavailable
             }

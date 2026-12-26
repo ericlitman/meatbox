@@ -1,12 +1,11 @@
 import AppKit
 import MeatboxCore
-import Network
 import Security
 
-protocol T3GrantStore {
+protocol T3GrantStore: Sendable {
     func read(_ server: T3Server) throws -> T3Grant?
     func write(_ grant: T3Grant?, for server: T3Server) throws
-    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws
+    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) async throws
 }
 
 struct T3Keychain: T3GrantStore {
@@ -41,9 +40,9 @@ struct T3Keychain: T3GrantStore {
         }
     }
 
-    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws {
+    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) async throws {
         if grant == nil {
-            try deleteLoginGrant(account)
+            try await deleteLoginGrant(account)
         }
         guard let group = Bundle.main.object(
             forInfoDictionaryKey: "T3DeliveryAccessGroup"
@@ -64,19 +63,21 @@ struct T3Keychain: T3GrantStore {
         try save(grant?.deliveryData(for: server), query: attributes)
     }
 
-    private func deleteLoginGrant(_ account: AccountId) throws {
-        let itemNotFound: Int32 = 44
-        let task = Process()
-        task.executableURL = URL(filePath: "/usr/bin/security")
-        task.arguments = ["delete-generic-password", "-s", deliveryService,
-                          "-a", account.stringValue]
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try task.run()
-        task.waitUntilExit()
-        guard [0, itemNotFound].contains(task.terminationStatus) else {
-            throw PairingProblem.save
-        }
+    private func deleteLoginGrant(_ account: AccountId) async throws {
+        try await Task.detached {
+            let itemNotFound: Int32 = 44
+            let task = Process()
+            task.executableURL = URL(filePath: "/usr/bin/security")
+            task.arguments = ["delete-generic-password", "-s", deliveryService,
+                              "-a", account.stringValue]
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            try task.run()
+            task.waitUntilExit()
+            guard [0, itemNotFound].contains(task.terminationStatus) else {
+                throw PairingProblem.save
+            }
+        }.value
     }
 
     private func save(_ data: Data?, query: [String: Any]) throws {
@@ -141,83 +142,11 @@ enum T3Browser {
                 clear(change)
             }
         }
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let listener = try NWListener(using: parameters)
-        let (ports, ready) = AsyncThrowingStream<UInt16, Error>.makeStream()
-        let (requests, incoming) = AsyncThrowingStream<NWConnection, Error>.makeStream()
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                if let port = listener.port {
-                    ready.yield(port.rawValue)
-                }
-            case let .failed(error):
-                ready.finish(throwing: error)
-                incoming.finish(throwing: error)
-            default: break
-            }
-        }
-        listener.newConnectionHandler = { incoming.yield($0) }
-        listener.start(queue: .global())
-        defer { listener.cancel() }
-        var iterator = ports.makeAsyncIterator()
-        guard
-            let port = try await iterator.next(),
-            let redirect = URL(string: "http://127.0.0.1:\(port)/callback")
-        else { throw T3Error.unreachable }
-        return try await T3Authorization.authorize(server, redirect: redirect) { url in
+        return try await T3Authorization.authorize(server) { url in
             try Task.checkCancellation()
             guard await open(url) else {
                 throw T3Error.unreachable
             }
-            for try await connection in requests {
-                connection.start(queue: .global())
-                if let callback = try await callback(connection, redirect: redirect) {
-                    return callback
-                }
-            }
-            throw T3Error.unreachable
         }
-    }
-
-    private static func callback(_ connection: NWConnection, redirect: URL) async throws -> URL? {
-        defer { connection.cancel() }
-        var data = Data()
-        while !data.contains(10) {
-            let chunk: Data = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    connection
-                        .receive(
-                            minimumIncompleteLength: 1,
-                            maximumLength: 65536
-                        ) { bytes, _, _, error in
-                            if let bytes {
-                                continuation.resume(returning: bytes)
-                            } else {
-                                continuation.resume(throwing: error ?? NWError.posix(.ECONNRESET))
-                            }
-                        }
-                }
-            } onCancel: {
-                connection.cancel()
-            }
-            data.append(chunk)
-        }
-        guard let line = String(data: data.prefix(while: { $0 != 10 }), encoding: .utf8)
-        else { return nil }
-        let fields = line.split(separator: " ")
-        guard
-            fields.count >= 3, fields[0] == "GET", fields[1].hasPrefix("/callback?"),
-            let url = URL(string: String(fields[1]), relativeTo: redirect)?.absoluteURL
-        else { return nil }
-        let response = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
-            + "Content-Type: text/plain\r\n\r\nReturn to Meatbox."
-        await withCheckedContinuation { continuation in
-            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
-                continuation.resume()
-            })
-        }
-        return url
     }
 }

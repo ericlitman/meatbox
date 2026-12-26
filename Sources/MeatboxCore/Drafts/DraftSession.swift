@@ -29,7 +29,7 @@ public final class DraftSession {
 
     public init(correcting request: DecisionRequest) throws {
         guard case let .answered(record) = request.outcome else {
-            throw InboxError.invalidAction("not correctable")
+            throw InboxError.invalidAction("This answer can’t be changed.")
         }
         var document = DraftDocument(request: request, updatedAt: record.answeredAt)
         document.seed(record.submission.answer, for: request)

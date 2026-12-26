@@ -12,7 +12,17 @@ public enum InboxError: Error, Equatable, LocalizedError {
     case invalidMedia
 
     public var errorDescription: String? {
-        self == .serverUpdateRequired ? SyncFailure.serverUpdateRequired.recovery : nil
+        switch self {
+        case .wrongAccount: "This belongs to a different account."
+        case .cursorExpired, .invalidCursor: "The inbox is out of date. Refresh and try again."
+        case .serverUpdateRequired: SyncFailure.serverUpdateRequired.recovery
+        case .conflict: "This request changed. Refresh and review it."
+        case .rejected(401, _): SyncFailure.unauthorized.recovery
+        case .rejected: "The server didn’t accept this. Refresh and try again."
+        case let .invalidAction(reason): reason
+        case let .preflight(issues): issues.map(\.message).joined(separator: " ")
+        case .invalidMedia: "This file can’t be verified."
+        }
     }
 }
 

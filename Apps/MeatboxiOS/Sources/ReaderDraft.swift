@@ -178,7 +178,3 @@ extension ReaderDraft {
         edit { $0.restore(saved) }
     }
 }
-
-func decodeFields<T: Decodable>(_ fields: [String: JSONValue]) throws -> T {
-    try JSONDecoder().decode(T.self, from: JSONEncoder().encode(fields))
-}

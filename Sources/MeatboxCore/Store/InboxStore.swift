@@ -79,7 +79,7 @@
         public func request(for row: PendingDecisionSummary) throws -> DecisionRequest {
             let request = try currentRequest(for: row)
             guard request.revision.revision == row.expectedRevision
-            else { throw InboxError.invalidAction("stale revision") }
+            else { throw InboxError.invalidAction("This request changed. Refresh and review it.") }
             return request
         }
 
@@ -124,7 +124,7 @@
             change: (inout DraftDocument) throws -> Void
         ) throws -> DraftDocument {
             guard editOwners[base.requestId] == surface else {
-                throw InboxError.invalidAction("read only")
+                throw InboxError.invalidAction("This request is being edited in another window.")
             }
             return try engine.drafts.edit(base, viewport: viewport, change: change).draft
         }

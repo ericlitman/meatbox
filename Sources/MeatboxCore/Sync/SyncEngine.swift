@@ -145,13 +145,15 @@ public actor SyncEngine {
     }
 
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
-        guard !pending.isPermission else { throw InboxError.invalidAction("live confirmation") }
-        guard relay == nil || !pending.hasFiles else { throw InboxError.invalidAction("files") }
+        guard !pending.isPermission
+        else { throw InboxError.invalidAction("Refresh and confirm this permission again.") }
+        guard relay == nil || !pending.hasFiles
+        else { throw InboxError.invalidAction("Files can’t be sent through iCloud.") }
         try commit { next in
             guard next.requests[pending.requestId] == request, pending.requestId.isPathSegment,
                   request.authority.recipientId == account.accountId,
                   !next.journal.contains(where: { $0.requestId == pending.requestId })
-            else { throw InboxError.invalidAction("stale or pending") }
+            else { throw InboxError.invalidAction("This request changed or is already sending.") }
             next.journal.append(pending)
             next.conflicts[pending.requestId] = nil
         }
@@ -162,13 +164,13 @@ public actor SyncEngine {
             await withCheckedContinuation { waiters.append($0) }
         }
         guard pending.isPermission, freshness == .live
-        else { throw InboxError.invalidAction("live confirmation") }
+        else { throw InboxError.invalidAction("Refresh and confirm this permission again.") }
         syncing = true
         defer { release() }
         try commit { next in
             guard next.requests[pending.requestId] == request, next.journal.allSatisfy({
                 next.relayed.contains($0.key) && $0.requestId != pending.requestId
-            }) else { throw InboxError.invalidAction("live confirmation") }
+            }) else { throw InboxError.invalidAction("Refresh and confirm this permission again.") }
             next.journal.append(pending)
             if relay != nil {
                 next.markRelayed(pending.key)
