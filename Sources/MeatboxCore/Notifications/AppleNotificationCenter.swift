@@ -87,11 +87,20 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 
     public func upgradeSoundAuthorization() async -> Bool {
         let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized else { return false }
-        if settings.soundSetting == .enabled {
+        return await Self.soundAuthorized(
+            settings.authorizationStatus, sound: settings.soundSetting
+        ) { try await center.requestAuthorization(options: [.alert, .badge, .sound]) }
+    }
+
+    static func soundAuthorized(
+        _ status: UNAuthorizationStatus, sound: UNNotificationSetting,
+        request: () async throws -> Bool
+    ) async -> Bool {
+        guard status == .authorized else { return false }
+        if sound == .enabled {
             return true
         }
-        return await (try? center.requestAuthorization(options: [.alert, .badge, .sound])) != nil
+        return await (try? request()) ?? false
     }
 
     public func setBadge(_ count: Int) async {

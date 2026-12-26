@@ -240,10 +240,6 @@ export function face(neck: T.Group, style = hairstyle) {
     speak,
     left,
     right,
-    leftEye: left.eye,
-    leftEyelid: left.lid,
-    rightEye: right.eye,
-    rightEyelid: right.lid,
   }
 }
 
@@ -365,7 +361,7 @@ export function arm(
     finger.rotation.x *= 1 - amount
     tip.rotation.x *= 1 - amount
   }
-  return { shoulder, elbow, hand, reach, point }
+  return { shoulder, reach, point }
 }
 
 export type HandPose = [x: number, y: number, z: number, yaw: number, curl: number]
@@ -452,15 +448,7 @@ export function createCharacter(scene: T.Scene) {
     reachRight: right.reach,
     point: right.point,
     leftShoulder: left.shoulder,
-    leftElbow: left.elbow,
-    leftHand: left.hand,
     rightShoulder: right.shoulder,
-    rightElbow: right.elbow,
-    rightHand: right.hand,
-    leftHip: leftLeg.hip,
-    leftKnee: leftLeg.knee,
-    rightHip: rightLeg.hip,
-    rightKnee: rightLeg.knee,
     leftLeg,
     rightLeg,
     tie,

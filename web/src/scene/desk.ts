@@ -42,7 +42,7 @@ function createStamp(parent: T.Group) {
     stampShadow.position.z = stampRoot.position.z
     stampShadow.material.opacity = 0.6 * Math.exp(-24 * (stampRoot.position.y - desktop))
   }
-  return { stampRoot, plunger, flipCarriage, press }
+  return { stampRoot, press }
 }
 
 function createDrawer(parent: T.Group, steel: T.Material) {

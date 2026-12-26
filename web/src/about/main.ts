@@ -61,8 +61,8 @@ const office: ReturnType<typeof createScene> = createScene(
 
 const { before, middle, after, left, year, right } = panel.plateLayout
 for (const [text, x] of [
-  [before, left],
-  [middle, year],
+  [`${before} `, left],
+  [`${middle} `, year],
   [after, right],
 ] as const) {
   const span = document.createElement('span')

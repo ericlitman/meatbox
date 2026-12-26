@@ -217,7 +217,7 @@ export function matches(node: AxNode, text: string) {
   return [node.title, node.description].some((s) => s === text || s?.startsWith(text + ", "));
 }
 
-export type Viewport = { path: string; height: number; up: boolean; x?: number; y?: number };
+type Viewport = { path: string; height: number; up: boolean; x?: number; y?: number };
 
 export function scroll({ height, up, ...target }: Viewport) {
   return { Scroll: { ...target, deltaY: up ? integer([1, height]) : -height } };

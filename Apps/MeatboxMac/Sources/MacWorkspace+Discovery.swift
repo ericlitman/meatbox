@@ -107,6 +107,6 @@ extension MacWorkspace {
             }
             return
         }
-        message = String(describing: error)
+        message = error.localizedDescription
     }
 }
