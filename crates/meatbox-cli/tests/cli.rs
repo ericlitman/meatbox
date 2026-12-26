@@ -733,7 +733,7 @@ fn update_waits_for_a_server_that_runs_the_program() {
     for (command, outcome) in [("serve", "unmanaged"), ("wait", "updated")] {
         let host = Host::new("0.0.9");
         let script = "#!/bin/sh\n[ \"$1\" = --version ] && exec echo meatbox 0.0.9\n\
-                      echo ready\nwhile :; do sleep 0.1; done\n";
+                      echo ready\nwhile [ -e \"$0\" ]; do sleep 0.1; done\n";
         host.write(Host::BINARY, script);
         let mut server = Command::new(host.path(Host::BINARY))
             .args([command, "--data-dir", "/srv/other"])
