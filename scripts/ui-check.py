@@ -296,18 +296,22 @@ def saved_run(project, name):
 
 
 def finished(started, queue_seconds=float("inf")):
-    current, shown, queued_at = started, None, None
+    current, shown = started, None
     while current["status"] != "COMPLETED":
+        checked_at = time.monotonic()
+        jobs = farm("list-jobs", "--arn", current["arn"])["jobs"]
+        phone_busy = any(job["status"] == "PENDING_DEVICE" for job in jobs)
         if current["status"] != shown:
             shown = current["status"]
-            queued_at = time.monotonic()
             print(f"{time.strftime('%T')} {shown}", flush=True)
-        if shown == "PENDING_DEVICE" and time.monotonic() - queued_at >= queue_seconds:
+        if phone_busy and queue_seconds <= 0:
             print("The phone is still busy. Stopping this run.", flush=True)
             farm("stop-run", "--arn", current["arn"])
             queue_seconds = float("inf")
         time.sleep(POLL_SECONDS)
         current = farm("get-run", "--arn", current["arn"])["run"]
+        if phone_busy:
+            queue_seconds -= time.monotonic() - checked_at
     return current
 
 
