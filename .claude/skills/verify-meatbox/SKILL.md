@@ -29,7 +29,7 @@ scripts/ui-check.py mac answer-card --app <folder> --host <test-host>
 
 `build` prints the folder to pass as `--app`. It stores each build under its commit, so a second
 call on that host returns at once. Each run starts a throwaway server with one synthetic card, pairs
-the app, and exits 0 only when the flow passed and the server recorded the expected answer. It
+the app, and exits 0 only when the flow and its server readback, if it has one, passed. It
 prints the folder that holds the screenshots. Pass `--server <meatbox>` to use the server from
 another build.
 
@@ -38,7 +38,8 @@ these files instead of writing a new driver:
 
 - iPhone: one test method in `Apps/MeatboxiOSUITests/Flows.swift`.
 - Mac: one function in `scripts/ui-check-mac.py`, listed in its `FLOWS`.
-- Both: the flow name and its test method in `FLOWS` in `scripts/ui-check.py`.
+- Both: the flow name and its test method in `FLOWS` in `scripts/ui-check.py`. If the
+  flow changes the server, add its check to `READBACKS` there.
 
 For a change that these flows do not reach, use one of these:
 
@@ -59,8 +60,8 @@ For a change that these flows do not reach, use one of these:
 Run these at release, not for a ticket.
 
 **A real iPhone on AWS Device Farm.** Install `aws` and `cloudflared`. Set
-`MEATBOX_DEVICE_FARM_PROJECT` to the project name, and set `AWS_ACCESS_KEY_ID` and
-`AWS_SECRET_ACCESS_KEY`, or the same names with the prefix `DEVICEFARM_`.
+`MEATBOX_DEVICE_FARM_PROJECT` to the project name. Sign in any way the `aws` command accepts, or set
+`DEVICEFARM_AWS_ACCESS_KEY_ID` and `DEVICEFARM_AWS_SECRET_ACCESS_KEY`.
 
 ```sh
 scripts/ui-check.py build device
@@ -68,7 +69,8 @@ scripts/ui-check.py device-farm answer-card --app <folder>
 ```
 
 - AWS keeps the result under the commit and flow. A second call from any host prints that result, or
-  joins the run in progress. Add `--rerun` to start another run.
+  joins the run in progress. Add `--rerun` to start another run. Each `--server` binary has its own
+  saved result.
 - A saved result covers the phone only. The server readback happens only in the call that started the
   run.
 - AWS signs the app again and drops its shared keychain group. The command blanks

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import plistlib
@@ -159,6 +160,13 @@ class SeededServer:
         return state == "answered" and choice == "daily"
 
 
+READBACKS = {"answer-card": SeededServer.answered_daily}
+
+
+def server_agrees(server, flow):
+    return flow not in READBACKS or READBACKS[flow](server)
+
+
 def isolated_environment(folder):
     return {"HOME": str(folder), "PATH": os.environ["PATH"]}
 
@@ -215,7 +223,7 @@ def simulator(arguments):
         environment = os.environ | {"TEST_RUNNER_MEATBOX_PAIR_URI": server.pairing_uri}
         command = ["xcodebuild", "-quiet", "test-without-building", *map(str, test)]
         passed = subprocess.run(command, env=environment).returncode == 0
-        answered = server.answered_daily()
+        answered = server_agrees(server, arguments.flow)
     print(f"Results: {results}")
     return 0 if passed and answered else 1
 
@@ -250,17 +258,18 @@ def device_farm(arguments):
     for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         if value := os.environ.get(f"DEVICEFARM_{key}"):
             os.environ[key] = value
-    needed = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "MEATBOX_DEVICE_FARM_PROJECT"]
-    missing = [name for name in needed if not os.environ.get(name)]
+    wanted = os.environ.get("MEATBOX_DEVICE_FARM_PROJECT")
+    missing = [] if wanted else ["MEATBOX_DEVICE_FARM_PROJECT"]
     missing += [tool for tool in ("aws", "cloudflared") if not shutil.which(tool)]
     if missing:
         sys.exit(f"Missing: {', '.join(missing)}")
-    wanted = os.environ["MEATBOX_DEVICE_FARM_PROJECT"]
     projects = {each["name"]: each["arn"] for each in farm("list-projects")["projects"]}
     if wanted not in projects:
         sys.exit("MEATBOX_DEVICE_FARM_PROJECT names no Device Farm project")
     project = projects[wanted]
     name = f"meatbox-{arguments.app.resolve().parent.name}-{arguments.flow}"
+    if arguments.server:
+        name += f"-server-{hashlib.sha256(arguments.server.read_bytes()).hexdigest()}"
     if not arguments.rerun and (saved := saved_run(project, name)):
         status = report(saved, arguments.flow)
         print("This is the saved phone result. It does not include a server readback.")
@@ -325,7 +334,7 @@ def new_run(project, name, arguments):
                 print("No suitable iPhone became free. Nothing was tested.")
                 return NOTHING_TESTED
             status = report(completed, arguments.flow)
-            answered = server.answered_daily()
+            answered = server_agrees(server, arguments.flow)
     if status == 0 and not answered:
         print("The phone passed but the server has no answer. Run again with --rerun.")
         return 1

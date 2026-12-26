@@ -150,7 +150,7 @@ def main(flow):
                 raise
             finally:
                 app.quit()
-            return 0 if server.answered_daily() else 1
+            return 0 if ui_check["server_agrees"](server, flow) else 1
     finally:
         forget_preferences()
 
