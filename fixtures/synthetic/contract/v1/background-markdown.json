@@ -641,5 +641,59 @@
     "visible": "**Docs: example.com**",
     "bareUrls": 1,
     "rawIds": 0
+  },
+  {
+    "name": "bare URL stops at DEL",
+    "input": "See https://example.com/a\u007fb",
+    "runs": [
+      {
+        "text": "See "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/a"
+        }
+      },
+      {
+        "text": "\u007fb"
+      }
+    ],
+    "visible": "See example.com\u007fb",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL stops at a C1 control",
+    "input": "See https://example.com/a\u0080b",
+    "runs": [
+      {
+        "text": "See "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/a"
+        }
+      },
+      {
+        "text": "\u0080b"
+      }
+    ],
+    "visible": "See example.com\u0080b",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "named link rejects a C1 control",
+    "input": "[doc](https://example.com/a\u0080b)",
+    "runs": [
+      {
+        "text": "[doc](https://example.com/a\u0080b)"
+      }
+    ],
+    "visible": "[doc](https://example.com/a\u0080b)",
+    "bareUrls": 1,
+    "rawIds": 0
   }
 ]
