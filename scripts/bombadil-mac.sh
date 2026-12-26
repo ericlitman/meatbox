@@ -117,6 +117,7 @@ take_turn() {
 check_keychain_sync() {
   python3 - <<'PY'
 import json
+import re
 import subprocess
 import sys
 
@@ -127,7 +128,7 @@ try:
     status = json.loads(proc.stdout)
     if proc.returncode == 0:
         sync = status["contextDump"]["self"]["stableInfo"]["user_controllable_view_status"]
-    elif "com.apple.security.octagon Code=56 " in status["error"]:
+    elif re.search(r"com\.apple\.security\.octagon Code=(25|56) ", status["error"]):
         sync = "DISABLED"
     else:
         sys.exit(f"cannot read iCloud Keychain status: otctl exited {proc.returncode}")
