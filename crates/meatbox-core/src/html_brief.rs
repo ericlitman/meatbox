@@ -1,4 +1,6 @@
-use crate::{QualityWarning, ValidationIssue};
+use crate::{comparisons::inspect_image, QualityWarning, ValidationIssue};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::io::Cursor;
 use url::Url;
 
 pub fn is_html_media_type(media_type: &str) -> bool {
@@ -152,7 +154,7 @@ fn closing_tag(value: &str, name: &str) -> Option<usize> {
         })
 }
 
-pub fn embedded_brief_images(path: String) -> QualityWarning {
+fn embedded_brief_images(path: String) -> QualityWarning {
     QualityWarning {
         code: "embedded_brief_images",
         path,
@@ -161,7 +163,7 @@ pub fn embedded_brief_images(path: String) -> QualityWarning {
     }
 }
 
-pub fn linked_brief_images(path: String) -> QualityWarning {
+fn linked_brief_images(path: String) -> QualityWarning {
     QualityWarning {
         code: "linked_brief_images",
         path,
@@ -220,9 +222,30 @@ fn attrs(tag: &str) -> Vec<(String, String)> {
             }
             tag[start..i].to_owned()
         };
-        out.push((key, entities(value)));
+        out.push((key, value));
     }
     out
+}
+
+fn supported_data_image(uri: &str) -> bool {
+    let Some((head, payload)) = uri.split_once(',') else {
+        return false;
+    };
+    let Ok(bytes) = STANDARD.decode(payload) else {
+        return false;
+    };
+    let Some(info) = inspect_image(&mut Cursor::new(&bytes), bytes.len() as u64) else {
+        return false;
+    };
+    let complete = match info.media_type {
+        "image/png" => bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82"),
+        "image/jpeg" => bytes.ends_with(&[0xff, 0xd9]),
+        "image/webp" => true,
+        _ => false,
+    };
+    complete
+        && head.eq_ignore_ascii_case(&format!("data:{};base64", info.media_type))
+        && u64::from(info.width_px) * u64::from(info.height_px) <= 4096 * 4096
 }
 
 pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> HtmlBriefReport {
@@ -279,16 +302,19 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
                 } else {
                     continue;
                 };
-                for value in values {
-                    let value = value.trim().to_owned();
+                for raw in values {
+                    let value = entities(raw.clone()).trim().to_owned();
                     if value.is_empty() {
                         continue;
                     }
                     let lower_value = value.to_ascii_lowercase();
                     if lower_value.starts_with("data:") {
-                        if lower_value.starts_with("data:image/")
-                            && (!image_counted && (tag_name == "img" || picture == 0))
-                        {
+                        if !supported_data_image(raw.trim()) {
+                            let head = value.split(',').next().unwrap_or_default().to_owned();
+                            if !unloadable.contains(&head) {
+                                unloadable.push(head);
+                            }
+                        } else if !image_counted && (tag_name == "img" || picture == 0) {
                             embedded += 1;
                             image_counted = true;
                         }
@@ -326,6 +352,18 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
 mod tests {
     use super::*;
 
+    const PNG: &str = concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk",
+        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    );
+    const JPEG: &str = concat!(
+        "/9j//gAQTGF2YzYyLjI4LjEwMgD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBo",
+        "aHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABLAAEBAAAAAAAAAAAAAAAAAAAACAEBAAAAAAAA",
+        "AAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAEAAQMBEgAC",
+        "EgADEgD/2gAMAwEAAhEDEQA/AJ/AB//Z"
+    );
+    const WEBP: &str = "UklGRhoAAABXRUJQVlA4TA4AAAAvAAAAAAcQEf0PRET/Aw==";
+
     #[test]
     fn reports_unloadable_and_linked_images() {
         let report = inspect_html_brief(
@@ -342,8 +380,11 @@ mod tests {
 
     #[test]
     fn counts_embedded_images_once_in_picture() {
+        let png = format!("data:image/png;base64,{PNG}");
         let report = inspect_html_brief(
-            r#"<picture><source srcset="data:image/png;base64,a"><img src="data:image/png;base64,b"></picture><img src="data:image/png;base64,c">"#,
+            &format!(
+                r#"<picture><source srcset="{png}"><img src="{png}"></picture><img src="{png}">"#
+            ),
             0,
             "brief",
         );
@@ -352,8 +393,11 @@ mod tests {
 
     #[test]
     fn parses_srcset_candidates_and_quoted_tag_values() {
+        let png = format!("data:image/png;base64,{PNG}");
         let report = inspect_html_brief(
-            r#"<img srcset="data:image/png;base64,AAAA 1x, data:image/png;base64,BBBB 2x"><img srcset="https://c.test/w_200,h_100/a.png 1x"><img srcset="data:image/png;base64,AAAA, http://h.test/missed.png 2x"><img srcset="data:image/png;base64,AAAA, relative.png 2x"><img alt="Home > Settings" src="http://h.test/a.png">"#,
+            &format!(
+                r#"<img srcset="{png} 1x, {png} 2x"><img srcset="https://c.test/w_200,h_100/a.png 1x"><img srcset="{png}, http://h.test/missed.png 2x"><img srcset="{png}, relative.png 2x"><img alt="Home > Settings" src="http://h.test/a.png">"#
+            ),
             0,
             "brief",
         );
@@ -374,7 +418,18 @@ mod tests {
     }
     #[test]
     fn classifies_brief_images() {
-        let png = "data:image/png;base64,a";
+        let png = format!("data:image/png;base64,{PNG}");
+        let truncated_png = PNG.strip_suffix("RK5CYII=").unwrap();
+        let unpadded_png = PNG.trim_end_matches('=');
+        let jpeg_bytes = STANDARD.decode(JPEG).unwrap();
+        let truncated_jpeg = STANDARD.encode(jpeg_bytes.strip_suffix(&[0xff, 0xd9]).unwrap());
+        let resized_png = |width: u32, height: u32| {
+            let mut bytes = STANDARD.decode(PNG).unwrap();
+            bytes[16..20].copy_from_slice(&width.to_be_bytes());
+            bytes[20..24].copy_from_slice(&height.to_be_bytes());
+            STANDARD.encode(bytes)
+        };
+        let image = |uri: String| format!(r#"<img src="{uri}">"#);
         let cases: Vec<(&str, String, &[&str], &[&str])> = vec![
             ("http", r#"<img src="http://h.test/a.png">"#.into(), &["http://h.test/a.png"], &[]),
             ("file", r#"<img src="file:///tmp/a.png">"#.into(), &["file:///tmp/a.png"], &[]),
@@ -411,12 +466,29 @@ mod tests {
             ("less-than before a digit", r#"1 <2 it's <img src="a.png">"#.into(), &["a.png"], &[]),
             ("trailing less-than", r#"<img src="a.png"> <"#.into(), &["a.png"], &[]),
             ("stray quote in a tag", r#"<p it's><img src="a.png">"#.into(), &["a.png"], &[]),
+            ("base64 SVG", image("data:image/svg+xml;base64,PHN2Zy8+".into()), &["data:image/svg+xml;base64"], &[]),
+            ("utf8 SVG", image("data:image/svg+xml;utf8,<svg>PAYLOAD</svg>".into()), &["data:image/svg+xml;utf8"], &[]),
+            ("GIF", image("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7".into()), &["data:image/gif;base64"], &[]),
+            ("PNG declared as JPEG", image(format!("data:image/jpeg;base64,{PNG}")), &["data:image/jpeg;base64"], &[]),
+            ("unrecognised bytes", image("data:image/png;base64,AAAA".into()), &["data:image/png;base64"], &[]),
+            ("stray trailing bits", image("data:image/png;base64,BB==".into()), &["data:image/png;base64"], &[]),
+            ("missing padding", image(format!("data:image/png;base64,{unpadded_png}")), &["data:image/png;base64"], &[]),
+            ("entity padding", image(format!("data:image/png;base64,{unpadded_png}&#61;")), &["data:image/png;base64"], &[]),
+            ("truncated PNG", image(format!("data:image/png;base64,{truncated_png}")), &["data:image/png;base64"], &[]),
+            ("truncated JPEG", image(format!("data:image/jpeg;base64,{truncated_jpeg}")), &["data:image/jpeg;base64"], &[]),
+            ("no comma", image("data:image/png;base64".into()), &["data:image/png;base64"], &[]),
+            ("too many pixels", image(format!("data:image/png;base64,{}", resized_png(4097, 4096))), &["data:image/png;base64"], &[]),
+            ("complete JPEG", image(format!("data:image/jpeg;base64,{JPEG}")), &[], &[]),
+            ("complete WebP", image(format!("data:image/webp;base64,{WEBP}")), &[], &[]),
+            ("upper-case head", image(format!("DATA:IMAGE/PNG;BASE64,{PNG}")), &[], &[]),
+            ("most pixels", image(format!("data:image/png;base64,{}", resized_png(4096, 4096))), &[], &[]),
         ];
         for (case, html, addresses, codes) in cases {
             let report = inspect_html_brief(&html, 0, "brief");
             assert_eq!(report.issues.is_empty(), addresses.is_empty(), "{case}");
             for address in addresses {
                 assert!(report.issues[0].message.contains(address), "{case}");
+                assert!(!report.issues[0].message.contains("PAYLOAD"), "{case}");
             }
             let found: Vec<_> = report.warnings.iter().map(|warning| warning.code).collect();
             assert_eq!(found, codes, "{case}");
