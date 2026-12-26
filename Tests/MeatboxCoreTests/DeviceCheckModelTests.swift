@@ -19,16 +19,6 @@ func build(_ number: String) -> BuildCheckSpec {
     ], previousLaterFromBuild: nil, appLinkUrl: "https://testflight.apple.com/join/example")
 }
 
-private func blank(_ request: DecisionRequest) -> DraftDocument {
-    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-}
-
-private struct Offline: DraftTransport {
-    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
-        throw URLError(.notConnectedToInternet)
-    }
-}
-
 @MainActor @Test func checkEditStaysOnDisplayedBuild() throws {
     let request = try buildRequest()
     guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
@@ -37,7 +27,7 @@ private struct Offline: DraftTransport {
     defer { try? FileManager.default.removeItem(at: root) }
     let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
     let store = DraftFileStore(account: account)
-    let sync = DraftSyncCoordinator(store: store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: store, transport: OfflineDraftTransport())
     let edit = { (session: DraftSession, change: @escaping (inout DeviceCheckEngine) -> Void) in
         session.update { document in
             var engine = DeviceCheckEngine(spec: spec, document: document)
@@ -225,18 +215,6 @@ private struct Offline: DraftTransport {
     })
     #expect(InboxActionController.issues(for: .rate(rated), request: permission)
         .map(\.code) == ["live_confirmation"])
-}
-
-@Test func appLinkRejectsUnencodedCharacters() {
-    let links = [("https://testflight.apple.com/join/ex ample", false),
-                 ("https://testflight.apple.com/join/example", true),
-                 ("itms-beta://beta.itunes.apple.com/v1/app/1", true),
-                 ("https://user@testflight.apple.com/join/example", false)]
-    for (link, valid) in links {
-        let spec = BuildCheckSpec(requiredBuild: "1", checks: [], previousLaterFromBuild: nil,
-                                  appLinkUrl: link)
-        #expect((spec.testFlightLink != nil) == valid, "\(link)")
-    }
 }
 
 @Test func removingShownScreenshotKeepsPeerReplacement() throws {

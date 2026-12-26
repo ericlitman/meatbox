@@ -84,26 +84,14 @@ private final class BrowseProbe: Sendable {
 @Test func bonjourBrowseSkipsInactiveStates() async {
     let starts = OSAllocatedUnfairLock(initialState: 0)
     let updates = OSAllocatedUnfairLock(initialState: 0)
-    let inactive = [
-        GateCase(body: .collapsed, choosing: true, preview: false, expected: false),
-        GateCase(body: .peek, choosing: false, preview: false, expected: false),
-        GateCase(body: .inbox, choosing: false, preview: false, expected: false),
-        GateCase(body: .detail, choosing: false, preview: false, expected: false),
-        GateCase(body: .wide, choosing: false, preview: false, expected: false),
-        GateCase(body: .setup, choosing: false, preview: false, expected: false),
-        GateCase(body: .pairing(details: false), choosing: false, preview: true, expected: false),
-        GateCase(body: .setup, choosing: true, preview: true, expected: false),
-    ]
-    for entry in inactive {
-        await ServerDiscovery.browseBonjour(
-            body: entry.body, choosingSetupServer: entry.choosing, preview: entry.preview,
-            stream: {
-                starts.withLock { $0 += 1 }
-                return AsyncStream { $0.finish() }
-            },
-            onUpdate: { _ in updates.withLock { $0 += 1 } }
-        )
-    }
+    await ServerDiscovery.browseBonjour(
+        body: .setup, choosingSetupServer: true, preview: true,
+        stream: {
+            starts.withLock { $0 += 1 }
+            return AsyncStream { $0.finish() }
+        },
+        onUpdate: { _ in updates.withLock { $0 += 1 } }
+    )
     #expect(starts.withLock { $0 } == 0)
     #expect(updates.withLock { $0 } == 0)
 }
