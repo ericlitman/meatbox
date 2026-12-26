@@ -1,10 +1,25 @@
 use super::*;
+use meatbox_harness::{LEGACY_WAKE_INSTRUCTIONS, WAKE_INSTRUCTIONS};
 use std::{cell::Cell, sync::atomic::Ordering};
 use t3_binding::digest;
 use t3_client::{Client, DEADLINE, OFFLINE};
 
 pub(super) fn wake(account: &str, request: &str, event: &str, link: &str) -> Value {
     json!({"account":account,"requestId":request,"eventId":event,"threadUrl":link})
+}
+
+fn wake_message(payload: &Value, previous: Option<&str>) -> Option<(String, String)> {
+    let message = |instructions: &str| {
+        let message = format!("{instructions} {payload}");
+        let hash = digest(&message);
+        (message, hash)
+    };
+    let current = message(WAKE_INSTRUCTIONS);
+    if previous.is_none_or(|previous| previous == current.1) {
+        return Some(current);
+    }
+    let legacy = message(LEGACY_WAKE_INSTRUCTIONS);
+    (previous == Some(&legacy.1)).then_some(legacy)
 }
 
 pub(super) fn authorized(conn: &Connection, event: &str, version: u32) -> Result<bool> {
@@ -227,21 +242,17 @@ impl Job {
         let current = grant()?;
         let direct = current.environment_id == self.environment;
         let generation = current.grant_generation.clone();
-        let message = format!(
-            "{} {}",
-            meatbox_harness::WAKE_INSTRUCTIONS,
-            wake(account, &self.request, &self.event, &self.link)
-        );
-        let hash = digest(&message);
-        if let Some(previous) = &self.previous {
-            if !direct
+        if self.previous.is_some()
+            && (!direct
                 || self.direct != Some(true)
-                || self.generation.as_ref() != Some(&generation)
-                || previous != &hash
-            {
-                return Ok(Outcome::Hold("uncertain_delivery"));
-            }
+                || self.generation.as_ref() != Some(&generation))
+        {
+            return Ok(Outcome::Hold("uncertain_delivery"));
         }
+        let payload = wake(account, &self.request, &self.event, &self.link);
+        let Some((message, hash)) = wake_message(&payload, self.previous.as_deref()) else {
+            return Ok(Outcome::Hold("uncertain_delivery"));
+        };
         let lease = || self.remaining(db);
         let mut client = Client::open(current, &self.environment, Some(&lease))?;
         let thread = client.thread(&self.thread, &self.project)?;
@@ -398,5 +409,28 @@ pub(super) async fn cleanup(db: App) {
         let worker = db.clone();
         let _ = tokio::task::spawn_blocking(move || sweep(&worker)).await;
         let _ = tokio::time::timeout(Duration::from_secs(25), notified).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_messages() {
+        let payload = wake("account", "request", "event", "link");
+        let [current, legacy] = [WAKE_INSTRUCTIONS, LEGACY_WAKE_INSTRUCTIONS].map(|text| {
+            let message = format!("{text} {payload}");
+            let hash = digest(&message);
+            (message, hash)
+        });
+        for (previous, expected) in [
+            (None, Some(&current)),
+            (Some(current.1.as_str()), Some(&current)),
+            (Some(legacy.1.as_str()), Some(&legacy)),
+            (Some("unknown"), None),
+        ] {
+            assert_eq!(wake_message(&payload, previous).as_ref(), expected);
+        }
     }
 }

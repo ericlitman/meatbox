@@ -615,13 +615,18 @@ fn differing(task: &Value, expected: &Value) -> Vec<&'static str> {
     let (schedule, wanted) = (&task["schedule"], &expected["schedule"]);
     let mut fields = vec![
         ("enabled", task["enabled"] == expected["enabled"]),
-        ("prompt", task["prompt"] == expected["prompt"]),
         ("freshSession", task["freshSession"] == false),
         ("sendMode", task["sendMode"] == "queue"),
         ("blockedByPolicy", task["blockedByPolicy"].is_null()),
     ];
     if expected["enabled"] == true {
         fields.extend([
+            (
+                "prompt",
+                task["prompt"]
+                    .as_str()
+                    .is_some_and(meatbox_harness::is_webhook_prompt),
+            ),
             (
                 "schedule",
                 schedule["type"] == "webhook"
@@ -640,6 +645,7 @@ fn differing(task: &Value, expected: &Value) -> Vec<&'static str> {
         };
         let id = task["scheduledTaskId"].as_str().unwrap_or_default();
         fields.extend([
+            ("prompt", task["prompt"] == expected["prompt"]),
             (
                 "clientRequestId",
                 expected["clientRequestId"]
