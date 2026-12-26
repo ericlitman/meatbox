@@ -268,7 +268,10 @@ struct MacSettingsView: View {
             HStack {
                 Button("Retry") {
                     integration.failedHostUpdates.removeAll()
-                    Task { await workspace.updateT3(.refresh) }
+                    Task {
+                        await workspace.refreshLocalCLI()
+                        await workspace.updateT3(.refresh)
+                    }
                 }
                 if let command = host.command {
                     Button("Copy setup command") {

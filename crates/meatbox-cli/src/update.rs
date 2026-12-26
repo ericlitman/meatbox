@@ -3,7 +3,7 @@ use meatbox_core::RELEASE;
 use meatbox_harness::T3HarnessAdapter;
 use rusqlite::{Connection, OpenFlags};
 use semver::Version;
-use service::{Ownership, Unit};
+use service::{used_by_foreign_server, ManagedUnit, Unit};
 use std::{
     cmp::Ordering,
     fs,
@@ -287,28 +287,26 @@ fn refresh_skill(binary: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run(client: &Client, state: &Path, binary: &Path, allow_unmanaged: bool) -> Result<Value> {
+pub fn run(client: &Client, state: &Path, binary: &Path) -> Result<Value> {
     let parent = binary.parent().ok_or("invalid executable path")?;
     let name = binary.file_name().ok_or("invalid executable path")?;
     let exe = match binary.canonicalize() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => parent.canonicalize()?.join(name),
         exe => exe?,
     };
-    let ownership = Unit::classify(state, &exe)?;
-    let untouchable = matches!(ownership, Ownership::NotOurs) && !allow_unmanaged;
-    let managed = match ownership {
-        Ownership::Ours {
+    let managed = match Unit::managed(state, &exe)? {
+        Some(ManagedUnit {
             unit,
             account_id,
             key,
-        } => Some(Managed {
+        }) => Some(Managed {
             client,
             unit,
             account_id,
             key,
             public_url: public_url(state)?,
         }),
-        Ownership::NotOurs | Ownership::None => None,
+        None => None,
     };
     let server = managed.as_ref().map(|service| ServerUpdate {
         service,
@@ -329,14 +327,28 @@ pub fn run(client: &Client, state: &Path, binary: &Path, allow_unmanaged: bool) 
     };
     let outcome = match (plan(installed.as_ref(), &release), &installed) {
         (Plan::Newer, Some(installed)) => return Ok(report("newer", installed)),
-        (Plan::Install, Some(installed)) if untouchable => {
-            return Ok(report("unmanaged", installed))
-        }
         (Plan::Install, None) if server.is_some() => {
             return Err("the executable of this host's Meatbox server is missing".into())
         }
-        (Plan::Install, _) => {
+        (Plan::Install, installed) => {
             let staged = stage(&env::current_exe()?, &exe)?;
+            if let Some(installed) = installed {
+                let unit = managed.as_ref().map(|managed| &managed.unit);
+                let own_command = unit.map(|_| {
+                    format!(
+                        "{} --state-dir {} serve --bind {DEFAULT_BIND_ADDR}",
+                        exe.display(),
+                        state.display()
+                    )
+                });
+                if used_by_foreign_server(&exe, unit, own_command.as_deref())? {
+                    eprintln!(
+                        "Another Meatbox server on this host uses {}.",
+                        exe.display()
+                    );
+                    return Ok(report("unmanaged", installed));
+                }
+            }
             match &server {
                 Some(server) => server.switch(staged)?,
                 None => install(staged, &exe)?,

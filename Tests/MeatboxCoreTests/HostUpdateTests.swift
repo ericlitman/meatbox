@@ -27,7 +27,30 @@
         record: HostUpdateRecord, enrolled: Bool, probe: Bool, expected: Bool
     ) {
         #expect(record.isDue(appRelease: "0.3.0", enrolledPublisher: enrolled,
-                             probeForServer: probe) == expected)
+                             probeForServer: probe, failure: nil, now: .now) == expected)
+    }
+
+    @Test(arguments: [(3599, false), (3600, true)], [true, false])
+    func failedHostIsDueOnlyAfterItsWait(row: (elapsed: Double, due: Bool), enrolled: Bool) {
+        let failed = Date(timeIntervalSince1970: 0)
+        let failure = HostUpdateFailure(T3Error.denied, after: nil, now: failed)
+        #expect(HostUpdateRecord().isDue(
+            appRelease: "0.3.0", enrolledPublisher: enrolled, probeForServer: enrolled,
+            failure: failure, now: failed.addingTimeInterval(row.elapsed)
+        ) == row.due)
+    }
+
+    @Test func eachFailureDoublesTheWait() {
+        let now = Date(timeIntervalSince1970: 0)
+        var failure: HostUpdateFailure?
+        for (error, hours) in [
+            (.denied, 1), (.programInUse, 2), (.absent, 4), (.programInUse, 8),
+        ] as [(T3Error, Double)] {
+            let next = HostUpdateFailure(error, after: failure, now: now)
+            #expect(next.retryAt == now.addingTimeInterval(hours * 3600))
+            #expect(next.programInUse == (error == .programInUse))
+            failure = next
+        }
     }
 
     extension LinkedHostSetupTests {
@@ -95,6 +118,30 @@
             #expect(HostUpdateRecord.saved(for: host) == HostUpdateRecord(checkedRelease: "0.3.0"))
             let requests = peer.withLock { $0.launches.map { $0["clientRequestId"] } }
             #expect(Set(requests).count == 3)
+        }
+
+        @Test func blockedHostIsNotRecordedAndDoesNotBlockAnother() async throws {
+            defer { withExtendedLifetime(server) {} }
+            let release = CLIRelease.synthetic("0.3.0")
+            let account = try AccountId("acct_\(host)")
+            let other = UUID().uuidString
+            defer { forgetUpdates([host, other], account) }
+            reply("unmanaged", "0.1.2", account)
+            peer.withLock {
+                $0.outputs[other] = .object(["outcome": .string("updated"),
+                                             "release": .string("0.3.0")])
+            }
+            func update(_ host: String) async throws {
+                try await LinkedHostSetup.update(host, to: release, account: account,
+                                                 client: client(url))
+            }
+            await #expect(throws: T3Error.programInUse) { try await update(host) }
+            try await update(other)
+            #expect(HostUpdateRecord.saved(for: host) == HostUpdateRecord())
+            #expect(HostUpdateRecord.saved(for: other) == HostUpdateRecord(checkedRelease: "0.3.0"))
+            #expect(RemoteServerHosts[account] == host)
+            let archived = peer.withLock { $0.organized.map { $0["environmentId"] } }
+            #expect(archived == [.string(host), .string(other)])
         }
     }
 #endif

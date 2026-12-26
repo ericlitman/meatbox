@@ -38,7 +38,8 @@ extension MacT3Integration {
                 )
                 publisherStatus[host] = status
                 if status == .running {
-                    observePublisher(host, purpose: purpose, command: command(nil), owner: owner)
+                    observePublisher(host, purpose: purpose, command: command(nil), owner: owner,
+                                     account: account)
                 }
             } catch {
                 try Task.checkCancellation()
@@ -50,34 +51,48 @@ extension MacT3Integration {
 
     func updateLinkedHosts(for account: ServerAccount) async {
         guard let release = CLIRelease.current, !operating else { return }
-        let managed = UserDefaults.standard.string(forKey: "managedAccount")
-        let probeForServer = account.endpoint.scheme == "https"
-            && account.id.stringValue != managed && RemoteServerHosts[account.id] == nil
+        let scope = hostUpdateScope
         let hosts = try? await connected { client in
             try await T3Integration.environments(client)
                 .filter { $0.value["access"] == .string("full-access") }.keys
                 .filter { $0 != client.server.environmentId }
         }
-        guard let hosts else { return }
-        failedHostUpdates.formIntersection(hosts)
-        for host in hosts where hostUpdates[host] == nil && !failedHostUpdates.contains(host) {
+        guard let hosts, scope == hostUpdateScope else { return }
+        failedHostUpdates = failedHostUpdates.filter { hosts.contains($0.key) }
+        let managed = UserDefaults.standard.string(forKey: "managedAccount")
+        let remoteServer = account.endpoint.scheme == "https" && account.id.stringValue != managed
+        for host in hosts where hostUpdates[host] == nil {
             let status = publisherStatus[host]
             guard status != .running, HostUpdateRecord.saved(for: host).isDue(
                 appRelease: release.version, enrolledPublisher: status == .enrolled,
-                probeForServer: probeForServer
+                probeForServer: remoteServer && (RemoteServerHosts[account.id] ?? host) == host,
+                failure: failedHostUpdates[host], now: .now
             ) else { continue }
             hostUpdates[host] = Task {
-                try? await connected { client in
-                    do {
+                let failure: HostUpdateFailure?
+                do {
+                    try await connected { client in
                         try await LinkedHostSetup.update(host, to: release, account: account.id,
                                                          client: client)
-                    } catch {
-                        failedHostUpdates.insert(host)
                     }
+                    failure = nil
+                } catch {
+                    failure = HostUpdateFailure(error, after: failedHostUpdates[host], now: .now)
                 }
+                guard !Task.isCancelled else { return }
+                failedHostUpdates[host] = failure
                 hostUpdates[host] = nil
             }
         }
+    }
+
+    func stopHostUpdates() {
+        for task in hostUpdates.values {
+            task.cancel()
+        }
+        hostUpdates.removeAll()
+        failedHostUpdates.removeAll()
+        hostUpdateScope = UUID()
     }
 
     func stopPublisherObservers() {
@@ -92,7 +107,8 @@ extension MacT3Integration {
     }
 
     private func observePublisher(
-        _ host: String, purpose: String, command: String, owner: HTTPInboxTransport
+        _ host: String, purpose: String, command: String, owner: HTTPInboxTransport,
+        account: ServerAccount
     ) {
         publisherObservers[host] = Task {
             do {
@@ -102,15 +118,15 @@ extension MacT3Integration {
                 }
                 try Task.checkCancellation()
                 publisherStatus[host] = .enrolled
-                if let release = CLIRelease.current {
-                    HostUpdateRecord.installed(release, on: host)
-                }
             } catch {
                 guard !Task.isCancelled else { return }
                 publisherStatus[host] = .incomplete
                 manualCommands[host] = command
             }
             publisherObservers[host] = nil
+            if publisherStatus[host] == .enrolled {
+                await updateLinkedHosts(for: account)
+            }
         }
     }
 }

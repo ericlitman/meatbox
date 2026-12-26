@@ -37,6 +37,7 @@ final class MacWorkspace {
     @ObservationIgnored var cloudSync: Task<Bool, Never>?
     @ObservationIgnored var cloudBridge: Task<Void, Never>?
     @ObservationIgnored var cloudStorageIsFull = false
+    @ObservationIgnored var hostUpdateLoop: Task<Void, Never>?
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
@@ -127,11 +128,7 @@ final class MacWorkspace {
                     )
                     await helper.perform(action)
                 }
-                if helper.available {
-                    await LocalInstallation.refreshCLIIfInstalled(
-                        from: MacServiceHelperController.binary, currentBuild: currentBuild
-                    )
-                }
+                await refreshLocalCLI()
                 if let first = accounts.first {
                     try await activate(first)
                 } else {

@@ -70,7 +70,6 @@ enum LocalInstallation {
     @MainActor private static func connect(
         _ id: AccountId, helper: MacServiceHelperController, enrollment: OwnerEnrollment
     ) async throws -> ServerAccount {
-        let binary = MacServiceHelperController.binary
         await helper.start()
         while helper.running {
             if await (try? MeatboxRuntime.fetchHealth()) != nil {
@@ -78,14 +77,6 @@ enum LocalInstallation {
                 guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
                       try await enrollment.resume(local.account)
                 else { throw PairingProblem.changed }
-                try await Task.detached {
-                    if try installCLI(binary) {
-                        try? skill("install", binary: cliDestination)
-                    }
-                }.value
-                UserDefaults.standard.set(
-                    MacServiceHelperController.currentBuild, forKey: "installedCLIBuild"
-                )
                 return local.account
             }
             try await Task.sleep(for: .seconds(1))
@@ -103,35 +94,57 @@ enum LocalInstallation {
         guard task.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    static func refreshCLIIfInstalled(from source: URL, currentBuild: String?) async {
-        guard let currentBuild, !currentBuild.isEmpty,
-              UserDefaults.standard.string(forKey: "installedCLIBuild") != currentBuild,
-              FileManager.default.fileExists(atPath: cliDestination.path) else { return }
-        do {
-            try await Task.detached { _ = try installCLI(source) }.value
-            UserDefaults.standard.set(currentBuild, forKey: "installedCLIBuild")
-        } catch {}
+    enum UpdateOutcome: String, Decodable {
+        case updated, current, newer, unmanaged
     }
 
-    private static func installCLI(_ source: URL) throws -> Bool {
+    static func updateCLI(from source: URL) throws -> UpdateOutcome {
+        struct Update: Decodable {
+            let outcome: UpdateOutcome
+        }
         let manager = FileManager.default
         try manager.createDirectory(at: cliDestination.deletingLastPathComponent(),
                                     withIntermediateDirectories: true)
         let task = Process()
         let output = Pipe()
         task.executableURL = source
-        task.arguments = ["setup", "update", "--binary", cliDestination.path, "--allow-unmanaged"]
+        task.arguments = ["setup", "update", "--binary", cliDestination.path]
         task.standardOutput = output
         try task.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { throw CocoaError(.executableNotLoadable) }
-        let update = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard update["outcome"] != .string("newer") else { return false }
-        let bin = URL.homeDirectory.appending(path: ".local/bin")
-        try? manager.createDirectory(at: bin, withIntermediateDirectories: true)
-        try? manager.createSymbolicLink(at: bin.appending(path: "meatbox"),
-                                        withDestinationURL: cliDestination)
-        return true
+        let outcome = try JSONDecoder().decode(Update.self, from: data).outcome
+        if outcome == .updated || outcome == .current {
+            let bin = URL.homeDirectory.appending(path: ".local/bin")
+            try? manager.createDirectory(at: bin, withIntermediateDirectories: true)
+            try? manager.createSymbolicLink(at: bin.appending(path: "meatbox"),
+                                            withDestinationURL: cliDestination)
+        }
+        return outcome
+    }
+}
+
+extension MacWorkspace {
+    @discardableResult func updateLocalCLI() async throws -> LocalInstallation.UpdateOutcome {
+        let source = MacServiceHelperController.binary
+        let outcome = try await Task.detached {
+            try LocalInstallation.updateCLI(from: source)
+        }.value
+        t3Integration.localUpdateBlocked = outcome == .unmanaged
+        if outcome != .unmanaged {
+            UserDefaults.standard.set(MacServiceHelperController.currentBuild,
+                                      forKey: "installedCLIBuild")
+        }
+        return outcome
+    }
+
+    func refreshLocalCLI() async {
+        guard helper.available,
+              let build = MacServiceHelperController.currentBuild, !build.isEmpty,
+              UserDefaults.standard.string(forKey: "installedCLIBuild") != build,
+              FileManager.default.fileExists(atPath: LocalInstallation.cliDestination.path)
+        else { return }
+        _ = try? await updateLocalCLI()
     }
 }

@@ -256,19 +256,13 @@ extension SetupServerView {
         }
     }
 
-    static func installer(release: CLIRelease?) -> String {
-        let install = release.map { $0.installCommand() + " >/dev/null && " } ?? ""
-        return install + LinkedHostSetup.binary + " setup"
-    }
-
     private var command: String {
-        let install = CLIRelease.current.map {
-            $0.installCommand(allowUnmanaged: true) + " && \\\n"
-        } ?? ""
+        let serve = """
+        \(LinkedHostSetup.binary) serve --bootstrap-owner --public-url "$MEATBOX_PUBLIC_URL"
+        """
         return """
         : "${MEATBOX_PUBLIC_URL:?Set MEATBOX_PUBLIC_URL to the HTTPS URL of this host}" && \\
-        \(install)\(LinkedHostSetup.binary) serve --bootstrap-owner \
-        --public-url "$MEATBOX_PUBLIC_URL"
+        \(CLIRelease.current?.installCommand(then: serve) ?? serve)
         """
     }
 }

@@ -4,6 +4,7 @@
     public enum T3Error: Error, Equatable {
         case absent, stopped, mismatch, unreachable, invalidResponse, reconnect, denied
         case foreignEntry, remoteLoopback, incompleteScan, expiredLink, restrictedLink
+        case programInUse
     }
 
     public struct T3Server: Sendable {
