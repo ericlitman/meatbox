@@ -20,7 +20,7 @@ extension MacWorkspace {
         }
         async let chooser: Void = scanning ? refreshServers() : ()
         guard !joining, current == nil else { return try await chooser }
-        let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
+        let owner = try await enrollment.automatic(known, device: Self.deviceLabel)
         guard !joining, current == nil else { return try await chooser }
         if let owner {
             try await activate(owner, setupOwned: true)

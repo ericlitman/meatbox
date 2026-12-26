@@ -378,4 +378,12 @@ public extension HTTPInboxTransport {
             try credentials.setToken(token, for: account.accountId)
         }
     }
+
+    internal static func isAuthorized(
+        _ token: String, key: String, account: AccountDirectory
+    ) throws -> Bool {
+        try account.coordinated {
+            try account.load(Destination.self, at: account.endpointFile(for: token))
+        }?.publicKeyEd25519 == key
+    }
 }

@@ -31,10 +31,10 @@
             public let mark: ProjectMark
 
             static func identity(_ item: JSONValue, host: String, instance: String) -> String {
-                if let key = item["repositoryIdentity"]?["canonicalKey"]?.string, !key.isEmpty {
-                    return "repo:" + key
+                guard let key = T3ProjectSync.sharedKey(item) else {
+                    return instanceKey(host: host, instance: instance)
                 }
-                return instanceKey(host: host, instance: instance)
+                return key == T3ProjectSync.noProjectKey ? key : "repo:" + key
             }
 
             static func instanceKey(host: String, instance: String) -> String {
@@ -52,7 +52,7 @@
         public init() {}
 
         public init(
-            inventory: [String: [String: JSONValue]], local: String, home: URL,
+            inventory: [String: [String: JSONValue]],
             rule: T3Selection = .all(excluding: []), knownIDs: Set<String> = [],
             installed: Bool = false
         ) throws {
@@ -61,9 +61,6 @@
             var aliases: [String: Set<String>] = [:]
             for host in inventory.keys.sorted() {
                 for (instance, item) in (inventory[host] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                    let path = try item.required("workspaceRoot")
-                    guard !T3ProjectSync.scratch(path, home: host == local ? home : nil)
-                    else { continue }
                     let name = try item.required("title")
                     if (item["archivedAt"] ?? .null) != .null {
                         archived.append(name)

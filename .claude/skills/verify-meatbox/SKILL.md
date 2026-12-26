@@ -181,6 +181,7 @@ Doctor checks:
 - `bombadil-macos --check-access` passes (Accessibility permission granted).
 - No `Meatbox` app process, `meatbox serve` process, or TCP listener on port `7420` is running. A failed `ps` or `lsof` probe fails the check.
 - No macOS system dialog owned by `UserNotificationCenter`, `CoreServicesUIAgent`, `SecurityAgent` or `universalAccessAuthWarn` is on screen. A failed window probe fails the check.
+- When `--app` names a build signed for the shared sign-in, iCloud Keychain is off. An unreadable status fails the check. See [Signed builds](#signed-builds).
 
 Build both tools from these exact commits:
 
@@ -206,6 +207,16 @@ Setting `HOME` and `CFFIXED_USER_HOME` to a temporary folder moves `Application 
 - On first launch the app initializes the disposable server and CLI profile. Before seeding or reading back requests, the script checks that the CLI profile and the first saved Mac account share the managed account ID and `http://127.0.0.1:7420` endpoint.
 - The CLI reuses open synthetic requests in project `local` and creates missing ones. The chart, checklist and layout proof stay open. The disposable question ends with a campaign tag such as `[bmb-1a2b3c4d]`, and only that question accepts an automated answer. An open tagged request is reused, otherwise a new tag is drawn. Each successful campaign adds one answered request to history.
 - The bootstrap app or seed helper stops before fuzzing. During healthy runs the app owns its foreground helper. After clean shutdown, the script starts the helper briefly for CLI readback and stops it before binding the recovery stub.
+
+## Signed builds
+
+A signed or published build signs in to the real server of the Apple Account that its macOS user has used, and can write to that account's iCloud. A temporary `HOME` does not prevent this.
+
+Open one on `<test-host>` only in a macOS user that has never been signed in to an Apple Account with a real Meatbox sign-in. Turning off iCloud settings or signing out is not enough, because synced items can stay behind. Without such a user, do not open the build.
+
+As a second guard, run `scripts/bombadil-mac.sh --check-keychain-sync` first and require exit 0. Set `T3CODE_HOME` to an empty directory for the launch, so the build finds no T3 Code servers.
+
+Never delete a shared sign-in item or use Remove Account for a real account on `<test-host>`. Both reach the owner's other devices.
 
 ## Drive the local service
 

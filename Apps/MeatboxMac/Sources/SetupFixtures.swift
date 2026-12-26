@@ -95,8 +95,7 @@ enum SetupFixtures {
                                       "pinned": .bool(index < 4),
                                       "archivedAt": index >= 14 ? .string("2026-01-01") : .null])
             }
-            var selection = try ProjectSelection(inventory: ["home": rows], local: "home",
-                                                 home: URL.temporaryDirectory)
+            var selection = try ProjectSelection(inventory: ["home": rows])
             selection.toggle(selection.projects[5])
             return selection
         }

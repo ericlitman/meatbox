@@ -22,6 +22,8 @@
     }
 
     struct T3ProjectSync: Codable {
+        static let noProjectKey = "t3-no-project"
+
         var knownIDs: Set<String>?
         var repositories: [String: String] = [:]
         var instances: [String: [String: String]] = [:]
@@ -49,13 +51,15 @@
             }
         }
 
-        static func scratch(_ path: String, home: URL?) -> Bool {
-            if let home {
-                let scratch = home.appending(path: "scratch").resolvingSymlinksInPath().path
-                let root = URL(filePath: path).resolvingSymlinksInPath().path
-                return root == scratch || root.hasPrefix(scratch + "/")
+        static func sharedKey(_ item: JSONValue) -> String? {
+            if let key = item["repositoryIdentity"]?["canonicalKey"]?.string, !key.isEmpty {
+                return key
             }
-            return path.hasSuffix("/.t3/scratch") || path.contains("/.t3/scratch/")
+            var root = item["workspaceRoot"]?.string ?? ""
+            while root.count > 1, root.hasSuffix("/") {
+                root.removeLast()
+            }
+            return root.hasSuffix("/.t3/scratch") ? noProjectKey : nil
         }
 
         static func remote(_ value: String) -> String? {
@@ -157,10 +161,7 @@
             var mapped: [String: String] = [:]
             var desired: [String: Set<JSONValue>] = [:]
             for (instance, item) in items.sorted(by: { $0.key < $1.key }) {
-                let path = try item.required("workspaceRoot")
-                guard
-                    (item["archivedAt"] ?? .null) == .null,
-                    !Self.scratch(path, home: home) else { continue }
+                guard (item["archivedAt"] ?? .null) == .null else { continue }
                 knownIDs?.insert(ProjectSelection.Project.identity(
                     item, host: environment, instance: instance
                 ))
@@ -168,7 +169,7 @@
                 let bindings = try await Self.bindings(
                     item, environment: environment, local: home != nil
                 )
-                let key = item["repositoryIdentity"]?["canonicalKey"]?.string
+                let key = Self.sharedKey(item)
                 let bound = existing.first { $0["kind"] == .string("t3_project") &&
                     $0["environmentId"] == .string(environment) && $0["value"] == .string(instance)
                     && ($0["subtreeRelPath"] ?? .null) == .null

@@ -5,10 +5,9 @@
 
     struct ProjectSelectionTests {
         private func item(
-            _ title: String, _ key: String, pinned: Bool = false, path: String = "work",
-            archived: Bool = false
+            _ title: String, _ key: String, pinned: Bool = false, archived: Bool = false
         ) -> JSONValue {
-            .object(["title": .string(title), "workspaceRoot": .string(path),
+            .object(["title": .string(title), "workspaceRoot": .string("work"),
                      "pinnedAt": pinned ? .string("2026-01-01") : .null,
                      "archivedAt": archived ? .string("2026-01-01") : .null,
                      "repositoryIdentity": .object(["canonicalKey": .string(key)])])
@@ -20,8 +19,7 @@
             let remote = ["other": item("Other", "offline"), "new": item("New", "new")]
             let saved: T3Selection = included ? .selected(["repo:offline", "repo:a"])
                 : .all(excluding: ["repo:offline", "repo:b"])
-            var selection = try ProjectSelection(inventory: ["home": local], local: "home",
-                                                 home: .temporaryDirectory, rule: saved)
+            var selection = try ProjectSelection(inventory: ["home": local], rule: saved)
             switch action {
             case "all": selection.selectAll()
             case "pinned": selection.pinnedOnly()
@@ -35,8 +33,7 @@
             #expect(installed.includes("other") == included)
             #expect(installed.includes("new") == (selection.scope == .all))
             var reopened = try ProjectSelection(
-                inventory: ["home": local], local: "home", home: .temporaryDirectory,
-                rule: selection.rule, knownIDs: selection.knownIDs
+                inventory: ["home": local], rule: selection.rule, knownIDs: selection.knownIDs
             )
             reopened.scope = original
             let reconnected = reopened.rule.instances(remote, host: "office")
@@ -47,17 +44,10 @@
 
         @Test(arguments: ["scope", "clear", "all", "pinned", "excluded"])
         func scopeAndFilters(action: String) throws {
-            let home = URL.temporaryDirectory
             let local = ["a": item("Atlas", "a"), "b": item("Blue", "b"),
-                         "fork": item("Atlas", "fork"), "old": item("Old", "old", archived: true),
-                         "scratch": item(
-                             "Scratch",
-                             "scratch",
-                             path: home.appending(path: "scratch").path
-                         )]
+                         "fork": item("Atlas", "fork"), "old": item("Old", "old", archived: true)]
             let remote = ["other": item("Blue", "b", pinned: true)]
-            var selection = try ProjectSelection(inventory: ["home": local, "office": remote],
-                                                 local: "home", home: home)
+            var selection = try ProjectSelection(inventory: ["home": local, "office": remote])
             #expect(selection.projects.map(\.id) == ["repo:b", "repo:a", "repo:fork"])
             #expect(selection.archived == ["Old"])
             #expect(selection.summary == "All 3 projects · Future projects included")
@@ -93,15 +83,13 @@
             let bare = ["a": JSONValue.object(["title": .string("Atlas"),
                                                "workspaceRoot": .string("work")])]
             let keyed = ["a": item("Atlas", "a")]
-            var before = try ProjectSelection(inventory: ["home": bare], local: "home",
-                                              home: .temporaryDirectory)
+            var before = try ProjectSelection(inventory: ["home": bare])
             if selected {
                 before.clear()
             }
             before.toggle(before.projects[0])
             #expect(before.rule.instances(keyed, host: "home").includes("a") == selected)
-            var after = try ProjectSelection(inventory: ["home": keyed], local: "home",
-                                             home: .temporaryDirectory, rule: before.rule,
+            var after = try ProjectSelection(inventory: ["home": keyed], rule: before.rule,
                                              knownIDs: before.knownIDs)
             #expect(after.checked(after.projects[0]) == selected)
             after.scope = selected ? .all : .selected
@@ -126,10 +114,27 @@
             default: .selected([])
             }
             let inventory = visible ? ["home": ["a": item("Atlas", "a")]] : [:]
-            let selection = try ProjectSelection(inventory: inventory, local: "home",
-                                                 home: .temporaryDirectory, rule: saved,
+            let selection = try ProjectSelection(inventory: inventory, rule: saved,
                                                  installed: installed)
             #expect(selection.canInstall == expected)
+        }
+
+        @Test(arguments: [
+            ("/Users/a/work", "github.com/a/work", "github.com/a/work"),
+            ("/home/b/work", "github.com/a/work", "github.com/a/work"),
+            ("/Users/a/.t3/scratch", nil, "t3-no-project"),
+            ("/home/a/.t3/scratch", nil, "t3-no-project"),
+            ("/home/a/.t3/scratch/", nil, "t3-no-project"),
+            ("/Users/a/.t3/scratch/sub", nil, nil),
+            ("/Users/a/notes", nil, nil),
+        ])
+        func sharedKey(root: String, repository: String?, expected: String?) {
+            let item = JSONValue.object([
+                "title": .string("No project"), "workspaceRoot": .string(root),
+                "repositoryIdentity": repository
+                    .map { .object(["canonicalKey": .string($0)]) } ?? .null,
+            ])
+            #expect(T3ProjectSync.sharedKey(item) == expected)
         }
     }
 #endif
