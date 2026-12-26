@@ -34,6 +34,8 @@ directory, `server-backup` holds the executable and data from before the last up
 `server-failed` holds the data of an update that did not start and was rolled back.
 Meatbox does not replace a program that another server runs or that a service file names. To let
 the update continue, stop that server and remove its service file, or give it its own copy.
+Meatbox also leaves the program alone when it cannot read a service file with `meatbox` in its
+name. Make that file readable, or remove it, to let the update continue.
 
 ## Back up and restore
 

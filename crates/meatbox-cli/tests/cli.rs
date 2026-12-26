@@ -563,12 +563,35 @@ impl Host {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    fn update(&self) -> Value {
+    fn update_output(&self) -> Output {
         let binary = self.path(Self::BINARY);
-        self.run(
+        self.output(
             Path::new(env!("CARGO_BIN_EXE_meatbox")),
             &["setup", "update", "--binary", binary.to_str().unwrap()],
         )
+    }
+
+    fn update(&self) -> Value {
+        let output = self.update_output();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn serve(&self, command: &str) -> Child {
+        let script = "#!/bin/sh\n[ \"$1\" = --version ] && exec echo meatbox 0.0.9\n\
+                      echo ready\nwhile [ -e \"$0\" ]; do sleep 0.1; done\n";
+        self.write(Self::BINARY, script);
+        let mut server = Command::new(self.path(Self::BINARY))
+            .args([command, "--data-dir", "/srv/other"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        server
     }
 
     fn updated(&self) -> bool {
@@ -708,43 +731,76 @@ fn update_replaces_a_program_unless_another_service_names_it() {
 }
 
 #[test]
-fn update_fails_when_a_service_file_cannot_be_read() {
-    let host = Host::new("0.0.9");
-    host.write(OTHER_UNIT, "synthetic");
-    let unit = host.path(OTHER_UNIT);
-    std::fs::set_permissions(&unit, Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&unit).is_ok() {
-        return;
+fn update_goes_past_unreadable_service_files_unless_one_looks_like_meatbox() {
+    const TOOL: &str = "{home}/.local/share/meatbox/bin/meatbox";
+    let folder = Path::new(OTHER_UNIT).parent().unwrap().to_str().unwrap();
+    let extension = Path::new(OTHER_UNIT).extension().unwrap().to_str().unwrap();
+    let unit = |name: &str| format!("{folder}/{name}.{extension}");
+    for (unreadable, readable, serving, outcome) in [
+        (vec![OTHER_UNIT.to_owned()], None, false, "updated"),
+        (vec![folder.to_owned()], None, false, "updated"),
+        (
+            vec![unit("a"), unit("z")],
+            Some(unit("m")),
+            false,
+            "unmanaged",
+        ),
+        (vec![OTHER_UNIT.to_owned()], None, true, "unmanaged"),
+        (vec![OWN_UNIT.to_owned()], None, false, "unmanaged"),
+        (
+            vec![format!("{folder}/Meatbox.d/program.conf")],
+            None,
+            false,
+            "unmanaged",
+        ),
+    ] {
+        let row = format!("{unreadable:?} {readable:?} {serving}");
+        let host = Host::new("0.0.9");
+        host.write(OTHER_UNIT, "synthetic");
+        if let Some(file) = &readable {
+            let home = host.0.path().to_str().unwrap();
+            host.write(file, &service_file(&TOOL.replace("{home}", home)));
+        }
+        let mut server = serving.then(|| host.serve("serve"));
+        let script = host.read(Host::BINARY);
+        let mut modes = Vec::new();
+        for name in &unreadable {
+            let path = host.path(name);
+            if !path.exists() {
+                host.write(name, "synthetic");
+            }
+            modes.push((path.clone(), path.metadata().unwrap().permissions()));
+            std::fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap();
+        }
+        let reads_everything = modes
+            .iter()
+            .any(|(path, _)| std::fs::File::open(path).is_ok());
+        let report = (!reads_everything).then(|| host.update_output());
+        for (path, mode) in modes {
+            std::fs::set_permissions(path, mode).unwrap();
+        }
+        if let Some(server) = &mut server {
+            assert!(server.try_wait().unwrap().is_none());
+            server.kill().unwrap();
+            server.wait().unwrap();
+        }
+        let Some(output) = report else {
+            return;
+        };
+        assert!(output.status.success(), "{row} {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], outcome, "{row}");
+        assert_eq!(host.updated(), outcome == "updated", "{row}");
+        assert!(host.updated() || host.read(Host::BINARY) == script, "{row}");
     }
-    let script = host.read(Host::BINARY);
-    let tool = host.path(Host::BINARY);
-    let output = host.output(
-        Path::new(env!("CARGO_BIN_EXE_meatbox")),
-        &["setup", "update", "--binary", tool.to_str().unwrap()],
-    );
-    assert!(!output.status.success());
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains(OTHER_UNIT), "{message}");
-    assert_eq!(host.read(Host::BINARY), script);
 }
 
 #[test]
 fn update_waits_for_a_server_that_runs_the_program() {
     for (command, outcome) in [("serve", "unmanaged"), ("wait", "updated")] {
         let host = Host::new("0.0.9");
-        let script = "#!/bin/sh\n[ \"$1\" = --version ] && exec echo meatbox 0.0.9\n\
-                      echo ready\nwhile [ -e \"$0\" ]; do sleep 0.1; done\n";
-        host.write(Host::BINARY, script);
-        let mut server = Command::new(host.path(Host::BINARY))
-            .args([command, "--data-dir", "/srv/other"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(server.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n");
+        let mut server = host.serve(command);
+        let script = host.read(Host::BINARY);
         assert_eq!(host.update()["outcome"], outcome);
         assert!(server.try_wait().unwrap().is_none());
         assert_eq!(host.updated(), outcome == "updated");

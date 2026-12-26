@@ -257,7 +257,7 @@ impl<S: ServiceControl> ServerUpdate<'_, S> {
         }
     }
 
-    fn switch(&self, staged: TempPath) -> Result<()> {
+    fn switch(&self, staged: TempPath, in_use: impl FnOnce() -> Result<bool>) -> Result<bool> {
         clear(&self.state.join(FAILED))?;
         clear(&self.state.join(SAVED_PARTIAL))?;
         if let Err(error) = self.save() {
@@ -265,8 +265,18 @@ impl<S: ServiceControl> ServerUpdate<'_, S> {
             self.service.start()?;
             return Err(error);
         }
+        match in_use() {
+            Ok(false) => {}
+            kept => {
+                self.service.start()?;
+                clear(&self.state.join(SAVED))?;
+                sync_dir(self.state)?;
+                self.service.healthy()?;
+                return kept.map(|_| false);
+            }
+        }
         match install(staged, self.binary).and_then(|()| self.run()) {
-            Ok(()) => self.finalize(),
+            Ok(()) => self.finalize().map(|()| true),
             Err(cause) => Err(self.roll_back(cause)),
         }
     }
@@ -332,26 +342,29 @@ pub fn run(client: &Client, state: &Path, binary: &Path) -> Result<Value> {
         }
         (Plan::Install, installed) => {
             let staged = stage(&env::current_exe()?, &exe)?;
-            if let Some(installed) = installed {
-                let unit = managed.as_ref().map(|managed| &managed.unit);
-                let own_command = unit.map(|_| {
-                    format!(
-                        "{} --state-dir {} serve --bind {DEFAULT_BIND_ADDR}",
-                        exe.display(),
-                        state.display()
-                    )
-                });
-                if used_by_foreign_server(&exe, unit, own_command.as_deref())? {
-                    eprintln!(
-                        "Another Meatbox server on this host uses {}.",
-                        exe.display()
-                    );
-                    return Ok(report("unmanaged", installed));
-                }
-            }
-            match &server {
-                Some(server) => server.switch(staged)?,
-                None => install(staged, &exe)?,
+            let unit = managed.as_ref().map(|managed| &managed.unit);
+            let own_command = unit.map(|_| {
+                format!(
+                    "{} --state-dir {} serve --bind {DEFAULT_BIND_ADDR}",
+                    exe.display(),
+                    state.display()
+                )
+            });
+            let in_use = || match installed {
+                Some(_) => used_by_foreign_server(&exe, unit, own_command.as_deref()),
+                None => Ok(false),
+            };
+            let replaced = !in_use()?
+                && match &server {
+                    Some(server) => server.switch(staged, in_use)?,
+                    None => install(staged, &exe).map(|()| true)?,
+                };
+            if let (false, Some(installed)) = (replaced, installed) {
+                eprintln!(
+                    "Another Meatbox server on this host uses {}.",
+                    exe.display()
+                );
+                return Ok(report("unmanaged", installed));
             }
             "updated"
         }
@@ -421,10 +434,18 @@ mod tests {
             })
         }
 
-        fn switch(&self, program: &str) -> Result<()> {
+        fn switch(&self, program: &str) -> Result<bool> {
+            self.switch_unless(program, || Ok(false))
+        }
+
+        fn switch_unless(
+            &self,
+            program: &str,
+            in_use: impl FnOnce() -> Result<bool>,
+        ) -> Result<bool> {
             self.write("release", program);
             let staged = stage(&self.path("release"), &self.path("bin")).unwrap();
-            self.update(|update| update.switch(staged))
+            self.update(|update| update.switch(staged, in_use))
         }
     }
 
@@ -465,6 +486,33 @@ mod tests {
             inode("server/blobs/acct/ab/abcd")
         );
         assert!(!host.path(SAVED).exists());
+    }
+
+    #[test]
+    fn a_program_in_use_or_unknown_before_the_install_is_kept() {
+        for (program, recheck, outcome) in [
+            ("old", Ok(true), Ok(false)),
+            ("old", Err("unknown"), Err("unknown".to_owned())),
+            ("broken", Ok(true), Err("no answer".to_owned())),
+        ] {
+            let host = Host::new();
+            host.write("bin", program);
+            let inode = host.path("bin").metadata().unwrap().ino();
+            let result = host.switch_unless("new", || {
+                assert!(host.path(SAVED).exists());
+                assert_eq!(host.read("bin"), program);
+                recheck.map_err(Into::into)
+            });
+            assert_eq!(result.map_err(|e| e.to_string()), outcome);
+            assert_eq!(host.read("bin"), program);
+            assert_eq!(host.path("bin").metadata().unwrap().ino(), inode);
+            assert_eq!(
+                host.read("server/meatbox.sqlite3"),
+                format!("cards+{program}")
+            );
+            assert!(!host.path(SAVED).exists());
+            assert!(!host.path(BACKUP).exists());
+        }
     }
 
     #[test]

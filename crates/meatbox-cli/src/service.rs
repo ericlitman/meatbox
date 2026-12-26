@@ -21,15 +21,21 @@ pub struct ManagedUnit {
 #[cfg(target_os = "macos")]
 const HOME_SERVICE_DIRS: &[&str] = &["Library/LaunchAgents"];
 #[cfg(target_os = "macos")]
-const HOST_SERVICE_DIRS: &[&str] = &["/Library/LaunchAgents", "/Library/LaunchDaemons"];
+const HOST_SERVICE_DIRS: &[&str] = &["Library/LaunchAgents", "Library/LaunchDaemons"];
 #[cfg(not(target_os = "macos"))]
 const HOME_SERVICE_DIRS: &[&str] = &[".config/systemd/user", ".local/share/systemd/user"];
 #[cfg(not(target_os = "macos"))]
 const HOST_SERVICE_DIRS: &[&str] = &[
-    "/etc/systemd/user",
-    "/etc/systemd/system",
-    "/usr/local/lib/systemd/user",
-    "/usr/local/lib/systemd/system",
+    "etc/systemd/user",
+    "etc/systemd/system",
+    "usr/local/lib/systemd/user",
+    "usr/local/lib/systemd/system",
+    "usr/lib/systemd/user",
+    "usr/lib/systemd/system",
+    "lib/systemd/user",
+    "lib/systemd/system",
+    "run/systemd/user",
+    "run/systemd/system",
 ];
 
 type FileId = (u64, u64);
@@ -86,37 +92,42 @@ fn service_text(path: &Path) -> Result<String> {
 
 fn service_file_names(
     dir: &Path,
+    named_meatbox: bool,
     ours: Option<FileId>,
     names: &dyn Fn(&str) -> bool,
-) -> Result<bool> {
-    let unreadable = |path: &Path, e: ServiceError| -> ServiceError {
-        format!("could not check the service file {}: {e}", path.display()).into()
+) -> bool {
+    let Ok(mut entries) = fs::read_dir(dir) else {
+        return named_meatbox;
     };
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        entries => entries.map_err(|e| unreadable(dir, e.into()))?,
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| unreadable(dir, e.into()))?;
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            if service_file_names(&path, ours, names)? {
-                return Ok(true);
-            }
-            continue;
-        }
-        let meta = match path.metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            meta => meta.map_err(|e| unreadable(&path, e.into()))?,
+    entries.any(|entry| {
+        let Ok(entry) = entry else {
+            return named_meatbox;
         };
-        if !meta.is_file() || ours == Some(file_id(&meta)) {
-            continue;
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().to_lowercase();
+        let named = named_meatbox || file_name.contains("meatbox");
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            return service_file_names(&path, named, ours, names);
         }
-        if names(&service_text(&path).map_err(|e| unreadable(&path, e))?) {
-            return Ok(true);
+        match path.metadata() {
+            Err(e) => named && e.kind() != io::ErrorKind::NotFound,
+            Ok(meta) if !meta.is_file() || ours == Some(file_id(&meta)) => false,
+            Ok(_) => service_text(&path).map_or(named, |text| names(&text)),
         }
-    }
-    Ok(false)
+    })
+}
+
+fn any_service_names(
+    home: &Path,
+    root: &Path,
+    ours: Option<FileId>,
+    names: &dyn Fn(&str) -> bool,
+) -> bool {
+    let home_dirs = HOME_SERVICE_DIRS.iter().map(|dir| home.join(dir));
+    let host_dirs = HOST_SERVICE_DIRS.iter().map(|dir| root.join(dir));
+    home_dirs
+        .chain(host_dirs)
+        .any(|dir| service_file_names(&dir, false, ours, names))
 }
 
 struct Process {
@@ -132,7 +143,10 @@ impl Process {
         names: &dyn Fn(&str) -> bool,
     ) -> bool {
         let mut words = self.command.split_whitespace();
-        let hidden_program = self.runs_program.is_none() && words.clone().next() == Some(program);
+        let hidden_program = self.runs_program.is_none()
+            && words.clone().next().map(Path::new).is_some_and(|path| {
+                !path.is_absolute() && path.file_name() == Some(program.as_ref())
+            });
         words.any(|word| word == "serve")
             && own_command != Some(&self.command)
             && (self.runs_program == Some(true) || hidden_program || names(&self.command))
@@ -215,11 +229,8 @@ pub fn used_by_foreign_server(
         Some(unit) => Some(file_id(&unit.path.metadata()?)),
         None => None,
     };
-    let dirs = HOME_SERVICE_DIRS.iter().map(|dir| home.join(dir));
-    for dir in dirs.chain(HOST_SERVICE_DIRS.iter().map(PathBuf::from)) {
-        if service_file_names(&dir, ours, &in_service)? {
-            return Ok(true);
-        }
+    if any_service_names(&home, Path::new("/"), ours, &in_service) {
+        return Ok(true);
     }
     let program = exe
         .file_name()
@@ -318,11 +329,12 @@ WantedBy=default.target
     }
 
     pub fn managed(state: &Path, exe: &Path) -> Result<Option<ManagedUnit>> {
+        use io::ErrorKind::{NotFound, PermissionDenied};
         let home = PathBuf::from(env::var_os("HOME").ok_or("missing HOME")?);
         let uid = home.metadata()?.uid();
         let path = unit_path(&home);
         let meta = match path.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if [NotFound, PermissionDenied].contains(&e.kind()) => return Ok(None),
             meta => meta?,
         };
         let managed = || -> Option<ManagedUnit> {
@@ -497,6 +509,8 @@ mod tests {
             ("/opt/meatbox serve", Some(false), false),
             ("/bin/meatbox wait req_1", Some(true), false),
             ("meatbox serve", None, true),
+            ("./meatbox serve", None, true),
+            ("./other serve", None, false),
             ("meatbox serve", Some(false), false),
             ("/opt/meatbox serve", None, false),
         ] {
@@ -510,6 +524,34 @@ mod tests {
                 foreign,
                 "{command}"
             );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_unit_in_a_vendor_or_runtime_folder_protects_the_program_it_names() {
+        for dir in [
+            "usr/lib/systemd/user",
+            "usr/lib/systemd/system",
+            "lib/systemd/user",
+            "lib/systemd/system",
+            "run/systemd/user",
+            "run/systemd/system",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            for (program, named) in [("/opt/meatbox", true), ("/opt/unrelated", false)] {
+                let unit = format!("[Service]\nExecStart={program} serve\n");
+                fs::write(dir.join("other.service"), unit).unwrap();
+                let names = |text: &str| text.contains("/opt/meatbox");
+                assert_eq!(
+                    any_service_names(&root.path().join("home"), root.path(), None, &names),
+                    named,
+                    "{} {program}",
+                    dir.display()
+                );
+            }
         }
     }
 }
