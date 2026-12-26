@@ -1,13 +1,21 @@
 #[path = "support/pairing.rs"]
 mod pairing;
 
+use axum::{extract::ConnectInfo, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use meatbox_server::{Service, Webhooks};
 use pairing::{post, request, send};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
 
 const PATH: &str = "/v1/pair/requests";
+
+async fn post_from(router: Router, ip: [u8; 4], path: &str, body: Value) -> (u16, Value) {
+    let request = request("POST", path, None).extension(ConnectInfo(SocketAddr::from((ip, 1234))));
+    let (status, _, body) = send(router, request, body).await;
+    (status, body)
+}
 
 fn code(id: &str, owner: &Value, proposal: &Value) -> String {
     let fields = [
@@ -134,17 +142,79 @@ async fn approval_state_machine() {
             );
         }
     }
-    for n in 2..11 {
+    for n in 3..11 {
         let bad = json!({"pollSecret":"incorrect","waitSeconds":30});
         assert_eq!(
             post(router.clone(), &last, None, bad).await.0,
             if n < 10 { 403 } else { 429 }
         );
     }
-    assert_eq!(
-        post(router, &last, None, proof).await.1["status"],
-        "completed"
-    );
+    let (status, body) = post(router.clone(), &last, None, proof.clone()).await;
+    assert_eq!((status, &body["code"]), (429, &json!("rate_limited")));
+    let (status, body) = post_from(router, [127, 0, 0, 2], &last, proof).await;
+    assert_eq!((status, &body["status"]), (200, &json!("completed")));
+}
+
+#[tokio::test]
+async fn rate_limited_callers_cannot_use_valid_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.as_deref();
+    let credential = format!("cred_{}", B64.encode([1; 16]));
+    let token_hash = hex::encode(Sha256::digest("token"));
+    let proposal = json!({"deviceName":"device","proposedCredentialId":credential,
+        "proposedTokenHash":token_hash,"pollSecretHash":hex::encode(Sha256::digest("secret"))});
+    let (status, pending) = post(router.clone(), PATH, None, proposal).await;
+    assert_eq!(status, 201);
+    let poll = format!("{PATH}/{}/status", pending["requestId"].as_str().unwrap());
+    let scope = json!({"environmentId":"demo","allowAllProjects":true,"approvedProjectIds":[]});
+    let (status, minted) = post(router.clone(), "/v1/pair/grants", owner, scope).await;
+    assert_eq!(status, 201);
+    let grant = minted["grant"].as_str().unwrap();
+    let exchange = |grant: &str| {
+        json!({"grant":grant,"environmentId":"demo","proposedCredentialId":credential,
+            "proposedTokenHash":token_hash})
+    };
+    for (ip, path, valid, wrong, expected) in [
+        (
+            [192, 0, 2, 1],
+            poll.as_str(),
+            json!({"pollSecret":"secret"}),
+            json!({"pollSecret":"incorrect"}),
+            "pending",
+        ),
+        (
+            [192, 0, 2, 2],
+            "/v1/pair/grants/exchange",
+            exchange(grant),
+            exchange(&format!("{grant}x")),
+            "completed",
+        ),
+    ] {
+        for _ in 0..10 {
+            let (status, _) = post_from(router.clone(), ip, path, wrong.clone()).await;
+            assert_eq!(status, 403, "{path}");
+        }
+        for body in [wrong, valid.clone()] {
+            let (status, body) = post_from(router.clone(), ip, path, body).await;
+            assert_eq!(
+                (status, &body["code"]),
+                (429, &json!("rate_limited")),
+                "{path}"
+            );
+        }
+        let fresh = [198, 51, 100, ip[3]];
+        let (status, body) = post_from(router.clone(), fresh, path, valid).await;
+        assert_eq!((status, &body["status"]), (200, &json!(expected)), "{path}");
+    }
 }
 
 #[tokio::test]

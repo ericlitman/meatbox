@@ -1,11 +1,8 @@
 use super::*;
-use axum::extract::ConnectInfo;
 use subtle::ConstantTimeEq;
 
 pub(super) fn routes() -> Router<App> {
-    Router::new()
-        .route("/v1/pair/grants", post(mint))
-        .route("/v1/pair/grants/exchange", post(exchange))
+    Router::new().route("/v1/pair/grants", post(mint))
 }
 
 #[derive(Deserialize)]
@@ -74,69 +71,62 @@ async fn mint(auth: Auth, Json(input): Json<Mint>) -> Result<Response> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Exchange {
+pub(super) struct Exchange {
     grant: String,
     environment_id: String,
     proposed_credential_id: String,
     proposed_token_hash: String,
 }
 
-async fn exchange(
+pub(super) async fn exchange(
     State(db): State<App>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(input): Json<Exchange>,
 ) -> Result<Json<Value>> {
-    let result = db
-        .clone()
-        .transaction(Access::Write, move |conn, account| {
-            let (grant, secret) = input.grant.split_once('.').ok_or(FORBIDDEN)?;
-            let (hash, environment, expires, used, all, projects) = conn
-                .query_row(
-                    "SELECT secret_hash,environment_id,expires_at,used_at IS NOT NULL,
+    db.transaction(Access::Write, move |conn, account| {
+        let (grant, secret) = input.grant.split_once('.').ok_or(FORBIDDEN)?;
+        let (hash, environment, expires, used, all, projects) = conn
+            .query_row(
+                "SELECT secret_hash,environment_id,expires_at,used_at IS NOT NULL,
                      allow_all_projects,project_ids_json FROM publisher_grants
                      WHERE grant_id=? AND account_id=?",
-                    params![grant, account.account_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, [u8; 32]>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                            row.get::<_, bool>(3)?,
-                            row.get(4)?,
-                            row.get::<_, String>(5)?,
-                        ))
-                    },
-                )
-                .optional()?
-                .ok_or(FORBIDDEN)?;
-            if !bool::from(hash.ct_eq(&Sha256::digest(secret)[..]))
-                || environment != input.environment_id
-                || used
-            {
-                return Err(FORBIDDEN);
-            }
-            let at = now();
-            if expires <= at {
-                return Err(Error::new(StatusCode::GONE, "pairing_token_expired"));
-            }
-            if !pair_requests::valid_id(&input.proposed_credential_id) {
-                return Err(INVALID);
-            }
-            conn.execute(
-                "UPDATE publisher_grants SET used_at=? WHERE grant_id=?",
-                params![at, grant],
-            )?;
-            publisher(&environment, all, serde_json::from_str(&projects)?).insert_hash(
-                conn,
-                account,
-                input.proposed_credential_id,
-                pair_requests::hash(&input.proposed_token_hash)?,
-            )?;
-            Ok((Json(json!({"status":"completed"})), true))
-        })
-        .await;
-    if matches!(&result, Err(e) if e.0 == StatusCode::FORBIDDEN) {
-        pairing::charge(&db.attempts, addr)?;
-    }
-    result
+                params![grant, account.account_id],
+                |row| {
+                    Ok((
+                        row.get::<_, [u8; 32]>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(FORBIDDEN)?;
+        if !bool::from(hash.ct_eq(&Sha256::digest(secret)[..]))
+            || environment != input.environment_id
+            || used
+        {
+            return Err(FORBIDDEN);
+        }
+        let at = now();
+        if expires <= at {
+            return Err(Error::new(StatusCode::GONE, "pairing_token_expired"));
+        }
+        if !pair_requests::valid_id(&input.proposed_credential_id) {
+            return Err(INVALID);
+        }
+        conn.execute(
+            "UPDATE publisher_grants SET used_at=? WHERE grant_id=?",
+            params![at, grant],
+        )?;
+        publisher(&environment, all, serde_json::from_str(&projects)?).insert_hash(
+            conn,
+            account,
+            input.proposed_credential_id,
+            pair_requests::hash(&input.proposed_token_hash)?,
+        )?;
+        Ok((Json(json!({"status":"completed"})), true))
+    })
+    .await
 }
