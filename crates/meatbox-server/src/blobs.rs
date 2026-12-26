@@ -831,31 +831,26 @@ fn visible_size(
 ) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
+            &format!(
+                "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
          AND (EXISTS(
              SELECT 1 FROM revision_blobs WHERE account_id=?1 AND sha256_hex=?2
-             AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))
-             AND (published OR publisher_id=?5 OR ?7))
+             AND (?3 OR project_id IN (SELECT value FROM json_each(?7)))
+             AND (published OR publisher_id=?4 OR ?6))
          OR EXISTS(
              SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND s.sha256_hex=?2
-             AND s.status='uploaded' AND s.expires_at>?6
-             AND (?3 OR s.project_id IN (SELECT value FROM json_each(?4)))
-             AND (s.credential_id=?5 OR ?7 AND
-             s.operation_kind IN ('buildCheck','replyAttachment')
-             AND s.credential_id IN (
-                 SELECT credential_id FROM credentials WHERE account_id=?1
-                 AND kind='owner_device' AND allow_all_projects AND revoked_at IS NULL
-                 AND (expires_at IS NULL OR expires_at>?6)
-                 AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
-                 WHERE value IN ('*','manage'))))))",
+             AND s.status='uploaded' AND s.expires_at>?5
+             AND (?3 OR s.project_id IN (SELECT value FROM json_each(?7)))
+             AND ({STAGED_BY_CLAIMANT})))"
+            ),
             params![
                 account.account_id,
                 hex,
                 caller.grants.allow_all_projects,
-                serde_json::to_string(&caller.grants.allowed_project_ids)?,
                 caller.credential_id,
                 now(),
-                caller.require_owner().is_ok()
+                caller.require_owner().is_ok(),
+                serde_json::to_string(&caller.grants.allowed_project_ids)?
             ],
             |r| r.get(0),
         )
