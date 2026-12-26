@@ -40,7 +40,8 @@ an iPhone change needs no Mac check.
 - **Merge conflict:** whoever resolves it runs the changed flow once and checks the files that both
   sides changed.
 - **At release, not on tickets:** real iPhone, Device Farm, compatibility with an older release, the
-  random smoke test, and the setup, pairing and settings walk-through. Two exceptions: try a ticket
+  random smoke test, and the setup, pairing and settings walk-through. The
+  [release checklist](../docs/release-checklist.md) covers them. Two exceptions: try a ticket
   about push, iCloud or signing on a real iPhone before merge, and run the smoke test for a ticket
   that changes the smoke test itself.
 
@@ -56,7 +57,8 @@ Mergify merges once the required checks and Unfret pass.
 
 ## Deploy or release
 
-This repository has no deployment or release step.
+A merge needs no deploy and starts no release. To cut a release, follow
+[docs/release-checklist.md](../docs/release-checklist.md).
 
 ## Ticket states after merge
 
