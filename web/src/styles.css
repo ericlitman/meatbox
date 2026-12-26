@@ -112,8 +112,8 @@ button:hover,
   transform: translateY(-2px);
 }
 button[hidden],
-[aria-pressed='true'] .mute,
-[aria-pressed='false'] .play {
+[aria-pressed='false'] .mute,
+[aria-pressed='true'] .play {
   display: none;
 }
 :focus-visible {

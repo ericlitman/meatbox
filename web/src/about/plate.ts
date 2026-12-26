@@ -45,14 +45,14 @@ const release = 2.9
 const fall = 0.055
 
 export function createPlate(desk: T.Group, copyright: string) {
-  const [before, year = '', after = ''] = copyright.split(/(\d{4})/)
+  const [before, year = '', after = ''] = copyright.split(/(\d{4})/).map((part) => part.trim())
   const plate = joint(desk, 'copyright plate', [0, 0.565, 0.3655])
   const height = engraving.height / metre
   const gap = 0.014 * metre
   const wheels = year.length * wheelWidth * metre
   const measure = document.createElement('canvas').getContext('2d')!
   measure.font = font
-  const widths = [before, after].map((text) => measure.measureText(text.trim()).width)
+  const widths = [before, after].map((text) => measure.measureText(text).width)
   const start = (engraving.width - widths[0] - widths[1] - wheels - 2 * gap) / 2
   const slot = start + widths[0] + gap
   const end = slot + wheels + gap
@@ -75,8 +75,8 @@ export function createPlate(desk: T.Group, copyright: string) {
     ctx.font = font
     for (const [dy, color] of [[3, '#f5ebc8'], [0, '#1d1a12']] as const) {
       ctx.fillStyle = color
-      ctx.fillText(before.trim(), start, baseline + dy)
-      ctx.fillText(after.trim(), end, baseline + dy)
+      ctx.fillText(before, start, baseline + dy)
+      ctx.fillText(after, end, baseline + dy)
     }
   })
   const metal = material(0xffffff, { map: brass, metalness: 0.25, roughness: 0.42 })
