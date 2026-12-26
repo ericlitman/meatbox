@@ -152,13 +152,14 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 ## Signed builds
 
-A signed or published build reads the shared sign-in from iCloud Keychain. On a Mac where iCloud Keychain syncs a real account, the build signs in to that account's server and adds an owner login. A temporary `HOME` does not prevent this, because the macOS data protection keychain belongs to the user account.
+A signed or published build reads the shared sign-in from iCloud Keychain. On a Mac where iCloud Keychain syncs a real account, the build signs in to that account's server and adds an owner login. A temporary `HOME` does not prevent this, because the macOS data protection keychain belongs to the user account. A build with an iCloud container also saves its cards and alerts to the iCloud of the Mac's Apple Account, even when iCloud Keychain is off.
 
 Before you open any signed or published build on `<test-host>`, in the same turn:
 
 1. Run `scripts/bombadil-mac.sh --check-keychain-sync` and require exit 0. If it fails, do not open the build.
-2. Set `T3CODE_HOME` to an empty directory for the launch, so the build finds no T3 Code servers.
-3. Confirm that the build starts at first-run setup.
+2. If the Mac is signed in to an Apple Account that holds a real Meatbox sign-in, confirm in System Settings that iCloud for Meatbox is off. The script does not check this. If it is on, or you cannot confirm that it is off, do not open the build.
+3. Set `T3CODE_HOME` to an empty directory for the launch, so the build finds no T3 Code servers.
+4. Confirm that the build starts at first-run setup.
 
 Turning iCloud Keychain off does not prove that the synced items left the Mac. When macOS asks, choose to delete them from this Mac only. Never delete the shared sign-in item while iCloud Keychain is on, and never use Remove Account for a real account on `<test-host>`. Both reach the owner's other devices.
 
