@@ -18,7 +18,8 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
 ```
 
 The `MeatboxMac` scheme builds `Meatbox.app`. Build the [service helper](self-hosting.md)
-before the Mac build to include it at `Contents/Helpers/meatbox`.
+before the Mac build to include it at `Contents/Helpers/meatbox`. A build from source carries no
+release checksums, so it does not install or update Meatbox on other machines.
 
 Use the [local run instructions](../README.md#run-on-mac) to launch the apps. A simulator
 build cannot be installed on an iPhone.

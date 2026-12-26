@@ -48,6 +48,38 @@ extension MacT3Integration {
         }
     }
 
+    func updateLinkedHosts(for account: ServerAccount) async {
+        guard let release = CLIRelease.current, !operating else { return }
+        let managed = UserDefaults.standard.string(forKey: "managedAccount")
+        let probeForServer = account.endpoint.scheme == "https"
+            && account.id.stringValue != managed && RemoteServerHosts[account.id] == nil
+        let hosts = try? await connected { client in
+            try await T3Integration.environments(client)
+                .filter { $0.value["access"] == .string("full-access") }.keys
+                .filter { $0 != client.server.environmentId }
+        }
+        guard let hosts else { return }
+        failedHostUpdates.formIntersection(hosts)
+        for host in hosts where hostUpdates[host] == nil && !failedHostUpdates.contains(host) {
+            let status = publisherStatus[host]
+            guard status != .running, HostUpdateRecord.saved(for: host).isDue(
+                appRelease: release.version, enrolledPublisher: status == .enrolled,
+                probeForServer: probeForServer
+            ) else { continue }
+            hostUpdates[host] = Task {
+                try? await connected { client in
+                    do {
+                        try await LinkedHostSetup.update(host, to: release, account: account.id,
+                                                         client: client)
+                    } catch {
+                        failedHostUpdates.insert(host)
+                    }
+                }
+                hostUpdates[host] = nil
+            }
+        }
+    }
+
     func stopPublisherObservers() {
         for task in publisherObservers.values {
             task.cancel()
@@ -70,6 +102,9 @@ extension MacT3Integration {
                 }
                 try Task.checkCancellation()
                 publisherStatus[host] = .enrolled
+                if let release = CLIRelease.current {
+                    HostUpdateRecord.installed(release, on: host)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 publisherStatus[host] = .incomplete

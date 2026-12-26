@@ -364,8 +364,8 @@ After consent, `meatbox setup https --approve <url> --account-id <id> --key <ser
 `expectedPublicUrl`, `migrationSeq`, `toEndpoint` and `ttlSeconds`. Clients verify a fresh
 32-byte challenge before sending credentials to a signed destination.
 
-The linked server installer uses `meatbox setup server --version 0.1.0 --approve <url>
---installation-id <id> --claim-key=<public-key>`. Only the public signed claim and service
+The linked server installer uses `meatbox setup server --approve <url> --installation-id <id>
+--claim-key=<public-key>`. Only the public signed claim and service
 status may leave the host. The Mac signs the claim, credential ID and SHA-256 token hash.
 
 For a publisher, set `MEATBOX_STATE_DIR` to a private directory. Run `meatbox setup publisher

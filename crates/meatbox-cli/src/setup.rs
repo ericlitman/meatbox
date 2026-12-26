@@ -38,8 +38,16 @@ pub enum Setup {
         installation_id: String,
         #[arg(long)]
         claim_key: String,
-        #[arg(long)]
-        version: String,
+    },
+    #[command(about = "Bring an installed Meatbox and the server it runs to this release")]
+    Update {
+        #[arg(long, help = "Path of the installed executable")]
+        binary: PathBuf,
+        #[arg(
+            long,
+            help = "Replace it even if someone else set up this host's server"
+        )]
+        allow_unmanaged: bool,
     },
     Publisher {
         #[arg(long)]
@@ -102,11 +110,7 @@ impl Setup {
                 approve,
                 installation_id,
                 claim_key,
-                version,
             } => {
-                if version != env!("CARGO_PKG_VERSION") {
-                    return Err("wrong Meatbox version".into());
-                }
                 let unit = service::Unit::prepare(&state)?;
                 let plan = Proposal::discover()?;
                 if approve != plan.mapping.url() {
@@ -176,6 +180,10 @@ impl Setup {
                 let _ = t3_grant::install(&state);
                 Ok(data)
             }
+            Self::Update {
+                binary,
+                allow_unmanaged,
+            } => update::run(client, &state, &binary, allow_unmanaged),
             Self::Publisher {
                 url,
                 account_id,

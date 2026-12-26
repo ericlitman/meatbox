@@ -12,6 +12,7 @@ mod service;
 mod setup;
 mod submit;
 mod t3_grant;
+mod update;
 mod workflow_signal;
 
 fn secret_bytes<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {
@@ -45,7 +46,7 @@ type Result<T> = std::result::Result<T, ServiceError>;
 #[derive(Parser)]
 #[command(
     name = "meatbox",
-    version,
+    version = meatbox_core::RELEASE,
     about = "Send and resume human decisions",
     after_help = concat!(
         "Examples:\n",

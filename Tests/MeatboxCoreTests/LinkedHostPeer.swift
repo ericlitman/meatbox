@@ -17,6 +17,7 @@
         var archiveFails = false
         var settled: [Bool] = []
         var waits: [Bool] = []
+        var outputs: [String: JSONValue] = [:]
 
         static func provider(_ kind: String) -> JSONValue {
             .object(["driverKind": .string(kind), "providerInstanceId": .string(kind),
@@ -108,7 +109,7 @@
                 } else if failed {
                     result["status"] = .string("failed")
                 } else {
-                    result["output"] = .object([:])
+                    result["output"] = outputs[host] ?? .object([:])
                 }
                 return .object(result)
             default:

@@ -266,7 +266,10 @@ struct MacSettingsView: View {
         ForEach(health.attention) { host in
             LabeledContent(host.name, value: host.problem)
             HStack {
-                Button("Retry") { Task { await workspace.updateT3(.refresh) } }
+                Button("Retry") {
+                    integration.failedHostUpdates.removeAll()
+                    Task { await workspace.updateT3(.refresh) }
+                }
                 if let command = host.command {
                     Button("Copy setup command") {
                         NSPasteboard.general.clearContents()
