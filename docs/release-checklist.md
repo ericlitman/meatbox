@@ -161,13 +161,10 @@ account on `<test-host>`.
 
 ### Open a signed app
 
-A signed app takes a real sign-in from iCloud Keychain when the Mac syncs one. It can also save
-synthetic cards and alerts to the iCloud of the Mac's Apple Account, which sends them to the
-owner's devices.
-
-If the Mac is signed in to an Apple Account that holds a real Meatbox sign-in, iCloud for Meatbox
-must be off in System Settings. The check below does not read that setting. If it is on, or you
-cannot confirm that it is off, do not open the app.
+Open a signed app only in a macOS user that has never been signed in to an Apple Account with a
+real Meatbox sign-in. In any other user it can sign in to the real server and send synthetic cards
+to the owner's devices. Turning off iCloud settings or signing out is not enough. The check below
+is a second guard and does not replace this rule.
 
 From a checkout on `<test-host>`, in the same turn, run the check and open the app only if it
 passes. The empty `T3CODE_HOME` keeps the app from finding servers through T3 Code.
