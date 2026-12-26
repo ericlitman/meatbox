@@ -34,6 +34,10 @@ impl Inbox {
         )
         .await
         .unwrap();
+        Self::from_service(dir, service).await
+    }
+
+    pub async fn from_service(dir: tempfile::TempDir, service: Service) -> Self {
         let owner = Client {
             router: service.router(),
             token: service.bootstrap_token.clone().unwrap(),
