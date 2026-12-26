@@ -157,12 +157,28 @@ A `compat` run passes only if it prints `true` twice. Then use the disposable ac
 ## Setup walk-through
 
 Run this before the smoke test, so that every macOS prompt is answered first. Use the disposable
-account on `<test-host>`. Before each part, quit Meatbox and clear only that account's
-[Meatbox state](../.claude/skills/verify-meatbox/features/setup-and-discovery.md#gotchas).
+account on `<test-host>`.
 
-Update from the last release:
+### Reset the disposable account
 
-1. Install the last release's `Meatbox.dmg`. Answer one synthetic card and leave one open.
+Quit Meatbox. With the signed app in `/Applications`, run this only on the disposable account. It
+clears the signed app, the unsigned smoke build and their shared files. An error that a domain or
+directory does not exist means that it is already clear.
+
+```sh
+APP=/Applications/Meatbox.app
+BUNDLE_ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
+defaults delete "$BUNDLE_ID"
+defaults delete com.meatbox.mac
+rm -r ~/.meatbox
+rm -r ~/Library/Application\ Support/Meatbox
+```
+
+### Update from the last release
+
+1. Quit Meatbox and install the last release's `Meatbox.dmg`.
+   [Reset the account](#reset-the-disposable-account), then open the app. Answer one synthetic card
+   and leave one open.
 2. Point the app at the candidate's feed and choose **Check for Updates…**.
 
    ```sh
@@ -175,9 +191,10 @@ Update from the last release:
 3. After the update, confirm the new version, the account, the answered card and the open card.
 4. Run `defaults delete "$BUNDLE_ID" SUFeedURL`.
 
-First install:
+### First install
 
-1. Install the candidate's `Meatbox.dmg` and set up a local server.
+1. Quit Meatbox and install the candidate's `Meatbox.dmg`.
+   [Reset the account](#reset-the-disposable-account), then open the app and set up a local server.
 2. Pair a second client with the server.
 3. Open **Settings → Advanced → Local Service → Connection details** and confirm `Connected`.
 4. Allow notifications and see one arrive for a new card.
@@ -191,8 +208,7 @@ quits, and the harness fails while any Meatbox process remains. `scripts/smoke-m
 `origin/main`, so do not use it here.
 
 1. On the disposable account, open the signed app and choose **Settings → Advanced → Local Service →
-   Stop**. Quit Meatbox and clear only that account's
-   [Meatbox state](../.claude/skills/verify-meatbox/features/setup-and-discovery.md#gotchas).
+   Stop**. Then [reset the account](#reset-the-disposable-account).
 2. In a throwaway worktree at the candidate commit, build the app and run the test.
 
 ```sh
@@ -254,13 +270,22 @@ A new result for an item replaces the earlier one.
    ```
 
 3. After the fix merges, start the next candidate, `v$VERSION-pre.<n+1>`, on the new commit.
-4. Run the failed item again, and any item that the fix touches. Record every other item on the new
-   commit with its original evidence URL, its original result and the note
-   `carried from <old-commit>`.
+4. List every merge that the new candidate adds, not only the fix.
+
+   ```sh
+   git log --first-parent --oneline "<old-commit>..$SHA"
+   ```
+
+5. Run the failed item again, and any item that these merges touch. If `what-changed` already has a
+   finished result, drive only these merges for it and put `carried from <old-commit>` in its note.
+6. Record every other item on the new commit with its original evidence URL, its original result and
+   the note `carried from <old-commit>`.
 
 ## Ship
 
-Tag the candidate's exact commit.
+1. [Upgrade the live server](operations.md#compatibility-and-upgrades) to `$CANDIDATE`. Installed
+   Mac apps update themselves soon after the release publishes, so the server goes first.
+2. Tag the candidate's exact commit.
 
 ```sh
 git tag "v$VERSION" "$SHA"
