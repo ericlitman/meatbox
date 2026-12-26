@@ -75,13 +75,15 @@ struct CardPager: View {
     }
 
     private func step(_ title: String, symbol: String, offset: Int) -> some View {
-        Button { surface.workspace.coordinator?.panel.step(offset) } label: {
+        let enabled = surface.neighbor(offset) != nil
+        return Button { surface.workspace.coordinator?.panel.step(offset) } label: {
             Label(title, systemImage: symbol).labelStyle(.iconOnly)
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: Appearance.target, height: Appearance.target)
                 .contentShape(Rectangle())
         }
-        .disabled(surface.neighbor(offset) == nil)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
         .help(title)
     }
 }
