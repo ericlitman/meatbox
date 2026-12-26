@@ -57,7 +57,8 @@ For a change that these flows do not reach, use one of these:
 
 ## Release checks
 
-Run these at release, not for a ticket.
+Run these at release, not for a ticket. The
+[release checklist](../../../docs/release-checklist.md) says when to use Device Farm.
 
 **A real iPhone on AWS Device Farm.** Install `aws` and `cloudflared`. Set
 `MEATBOX_DEVICE_FARM_PROJECT` to the project name. Sign in any way the `aws` command accepts, or set
@@ -87,8 +88,8 @@ scripts/ui-check.py mac answer-card --app <folder> --host <test-host>
 
 ## Campaigns
 
-The fuzz campaigns below cover the whole app. Run them nightly, at release, or for a ticket that
-changes them.
+The fuzz campaigns below cover the whole app. Run them nightly,
+[at release](../../../docs/release-checklist.md), or for a ticket that changes them.
 
 Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
 with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`
