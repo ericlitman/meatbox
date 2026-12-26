@@ -15,6 +15,7 @@ struct NotchPeekView: View {
                 requestButton(rows[index], store: store)
                 HStack(spacing: 8) {
                     received(rows[index])
+                    ShortcutHint(shortcut: workspace.shortcut).foregroundStyle(palette.metadata)
                     pager(index: index, count: rows.count)
                 }
                 .frame(height: Appearance.target)
@@ -44,15 +45,7 @@ struct NotchPeekView: View {
 
     private func requestButton(_ row: PendingDecisionSummary, store: InboxStore) -> some View {
         let request = try? store.request(for: row)
-        return Button {
-            guard workspace.store === store, store.freshness == .live,
-                  (try? store.request(for: row)) != nil
-            else {
-                workspace.coordinator?.openInbox()
-                return
-            }
-            workspace.coordinator?.panel.visit(.review(row.id))
-        } label: {
+        return Button { workspace.coordinator?.openPeek() } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: row.title).font(Appearance.subject).foregroundStyle(palette.text)
                 if let summary = workspace.summaries.text(for: row, request: request, in: store) {

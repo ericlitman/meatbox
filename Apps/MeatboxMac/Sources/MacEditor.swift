@@ -73,6 +73,15 @@ struct MacEditor {
         }
     }
 
+    var choiceIds: [String] {
+        guard case let .choice(spec) = request.interaction else { return [] }
+        return visual ? review.choiceOrder : spec.orderedChoices.map(\.id)
+    }
+
+    var selectedChoice: String? {
+        visual ? review.document.visualDraft?.selectedChoiceId : review.document.selectedChoiceId
+    }
+
     func choose(_ choice: String?) {
         edit { document in
             document.selectedChoiceId = choice
@@ -178,6 +187,10 @@ struct MacEditor {
             return review.primary
         }
         return review.document.reply(for: request, wrapUp: review.selections.wrapUp)
+    }
+
+    var sendable: Bool {
+        answer != nil && review.replaced == nil
     }
 
     func submit(_ answer: AnswerPayload, correcting: Bool) {

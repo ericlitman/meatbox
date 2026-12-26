@@ -25,6 +25,10 @@ final class GlobalShortcutController {
     private(set) var letter = UserDefaults.standard.string(forKey: "shortcut") ?? "I"
     var invoke: (() -> Void)?
 
+    var label: String? {
+        hotKey == nil ? nil : "⌥⌘\(letter)"
+    }
+
     func register(_ letter: String) {
         guard hotKey == nil || self.letter != letter else { return }
         let previous = self.letter

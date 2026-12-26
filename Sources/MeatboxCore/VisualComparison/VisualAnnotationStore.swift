@@ -309,7 +309,7 @@ public extension DecisionRequest {
 }
 
 public struct VisualDraft: Codable, Equatable, Sendable {
-    let selectedChoiceId: String?
+    public let selectedChoiceId: String?
     let customResponse: String
     let scopes: [String]
     let pins: [AnchoredPin]

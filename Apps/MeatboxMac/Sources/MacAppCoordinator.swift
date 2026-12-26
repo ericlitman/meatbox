@@ -54,7 +54,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
                 NSApplication.shared.registerForRemoteNotifications()
             }
         }
-        workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
+        workspace.shortcut.invoke = { [weak self] in self?.followShortcut() }
         workspace.shortcut.register(workspace.shortcut.letter)
         observeDisplays()
         observeAttention()
@@ -302,6 +302,14 @@ extension MacAppCoordinator {
         panel.visit(.review(id))
     }
 
+    @objc func previousCard() {
+        panel.step(-1)
+    }
+
+    @objc func nextCard() {
+        panel.step(1)
+    }
+
     @objc func closeWindow() {
         if panel.active {
             panel.dismiss(keyboard: true)
@@ -331,8 +339,16 @@ extension MacAppCoordinator {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(checkForUpdates) else { return true }
-        return updater?.canInvokeCheck ?? false
+        switch menuItem.action {
+        case #selector(checkForUpdates): updater?.canInvokeCheck ?? false
+        case #selector(previousCard): canStepFromKeyboard(-1)
+        case #selector(nextCard): canStepFromKeyboard(1)
+        default: true
+        }
+    }
+
+    private func canStepFromKeyboard(_ offset: Int) -> Bool {
+        panel.active && panel.hostingWindow?.webEditing != true && panel.canStep(offset)
     }
 
     func updateIdleState() -> MacUpdateIdleState {
@@ -361,12 +377,26 @@ extension MacAppCoordinator {
         )
     }
 
-    func togglePanel() {
-        if panel.active || panel.panel.visiting {
-            panel.dismiss(keyboard: true)
-        } else {
-            panel.resume()
+    func followShortcut() {
+        let action = MacShortcutAction.resolve(
+            page: panel.surface.page.shortcut,
+            hasPeekedCard: panel.surface.peek != nil,
+            inUse: panel.active || panel.panel.visiting,
+            sheetAttached: panel.sheetAttached
+        )
+        switch action {
+        case .openPeeked: openPeek()
+        case .backToInbox: panel.back()
+        case .dismiss: panel.dismiss(keyboard: true)
+        case .resume: panel.resume()
+        case .ignore: break
         }
+    }
+
+    func openPeek() {
+        guard let store = workspace.store, let (rows, index) = panel.surface.peek,
+              (try? store.request(for: rows[index])) != nil else { return openInbox() }
+        panel.visit(.review(rows[index].id))
     }
 
     @objc private func wake() {

@@ -154,6 +154,11 @@ struct ReplyAttachmentsShelf: View {
                 }
         #else
             Button { choosing = true } label: { label }.buttonStyle(ReaderButton(link: true))
+                .cardFocusButton(.attach).id(MacCardFocus.attach)
+                .onKeyPress(keys: [.space, .return], phases: .down) { _ in
+                    choosing = true
+                    return .handled
+                }
         #endif
     }
 

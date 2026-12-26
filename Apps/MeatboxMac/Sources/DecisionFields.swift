@@ -67,6 +67,9 @@ struct UnifiedNoteField: View {
                 .textFieldStyle(.plain)
                 .font(Appearance.body)
                 .focused($focused)
+            #if os(macOS)
+                .cardFocus(.note).id(MacCardFocus.note)
+            #endif
                 .lineLimit(3...)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(12)
@@ -272,6 +275,7 @@ struct DecisionButtons: View {
     let correcting: Bool
     let enabled: Bool
     var hint: String?
+    var commandToSend = true
     let cancel: () -> Void
     let send: () -> Void
     @Environment(\.palette) private var palette
@@ -307,19 +311,29 @@ struct DecisionButtons: View {
                     }
                     Spacer(minLength: 0)
                 #endif
+                let title = correcting ? "Update answer" : "Send"
                 Button(action: send) {
-                    Text(correcting ? "Update answer" : "Send")
-                        .fixedSize(horizontal: false, vertical: true)
                     #if os(iOS)
-                        .frame(maxWidth: .infinity)
+                        Text(title).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
                     #else
+                        HStack(spacing: 6) {
+                            Text(title)
+                            Text(commandToSend ? "⌘↩" : "↩")
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16)
                     #endif
                 }
                 .buttonStyle(ReaderButton(primary: true))
                 .disabled(!enabled)
                 #if os(macOS)
-                    .help("Send answer (⌘↩)")
+                    .accessibilityLabel(title)
+                    .cardFocusButton(.send, enabled: enabled)
+                    .onKeyPress(.space, phases: .down) { _ in
+                        send()
+                        return .handled
+                    }
                 #endif
             }
         }

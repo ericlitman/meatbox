@@ -18,16 +18,83 @@ extension MacAppCoordinator {
         activeSurface?.submit?()
     }
 
-    private func selectChoice(_ ordinal: Int, on surface: MacSurface) -> Bool {
-        guard let id = surface.selection, let store = workspace.store,
-              store.editOwners[id] == surface.id,
-              let request = store.cache.requests[id], case let .choice(spec) = request.interaction,
-              let review = try? workspace.review(request, in: store) else { return false }
-        let editor = MacEditor(review: review, surface: surface)
-        let ids = editor.visual ? review.choiceOrder : spec.orderedChoices.map(\.id)
-        guard editor.writable, ids.indices.contains(ordinal - 1) else { return false }
+    private func replyEditor(on surface: MacSurface) -> MacEditor? {
+        guard let id = surface.selection, let request = workspace.store?.cache.requests[id],
+              [.choice, .response].contains(InteractionKind(request.interaction)),
+              let editor = workspace.activeEditor(for: request, surface: surface), editor.writable
+        else { return nil }
+        return editor
+    }
+
+    private func selectChoice(_ ordinal: Int, in window: NSWindow, on surface: MacSurface) -> Bool {
+        guard let editor = replyEditor(on: surface) else { return false }
+        let ids = editor.choiceIds
+        guard ids.indices.contains(ordinal - 1) else { return false }
         editor.choose(ids[ordinal - 1])
+        focus(nil, in: window, on: surface)
         return true
+    }
+
+    private func stepChoice(down: Bool, on surface: MacSurface) -> Bool {
+        guard surface.returnSends, let editor = replyEditor(on: surface),
+              let next = editor.choiceIds.steppedChoice(from: editor.selectedChoice, down: down)
+        else { return false }
+        editor.choose(next)
+        return true
+    }
+
+    private func focus(_ target: MacCardFocus?, in window: NSWindow, on surface: MacSurface) {
+        surface.cardFocus = target
+        if target == nil {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    private func moveFocus(backward: Bool, in window: NSWindow, on surface: MacSurface) -> Bool {
+        guard let editor = replyEditor(on: surface),
+              !surface.focused || surface.cardFocus != nil,
+              case let .move(target) = MacCardFocus.step(
+                  from: surface.cardFocus, backward: backward,
+                  hasOptions: !editor.choiceIds.isEmpty, canSend: editor.sendable
+              ) else { return false }
+        focus(target, in: window, on: surface)
+        return true
+    }
+
+    private func addNoteLine(
+        _ event: NSEvent, in window: NSWindow, on surface: MacSurface
+    ) -> Bool {
+        guard [36, 76].contains(event.keyCode), surface.cardFocus == .note,
+              let field = window.firstResponder as? NSTextView else { return false }
+        field.insertNewlineIgnoringFieldEditor(nil)
+        return true
+    }
+
+    private func cardKey(
+        _ event: NSEvent, in window: NSWindow, on surface: MacSurface, editing: Bool
+    ) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard !window.composing else { return false }
+        if event.keyCode == 48, modifiers.isEmpty || modifiers == .shift {
+            return moveFocus(backward: modifiers == .shift, in: window, on: surface)
+        }
+        guard modifiers.isEmpty else { return false }
+        if editing {
+            return addNoteLine(event, in: window, on: surface)
+        }
+        switch event.keyCode {
+        case 36, 76:
+            guard surface.returnSends, let submit = surface.submit else { return false }
+            submit()
+            return true
+        case 125, 126:
+            return stepChoice(down: event.keyCode == 125, on: surface)
+        default:
+            guard !event.isARepeat, let digit = event.characters.flatMap({ Int($0) }) else {
+                return false
+            }
+            return selectChoice(digit, in: window, on: surface)
+        }
     }
 
     func keyDown(_ event: NSEvent) -> NSEvent? {
@@ -59,8 +126,7 @@ extension MacAppCoordinator {
             }
             return nil
         }
-        let digit = modifiers.isEmpty ? event.characters.flatMap { Int($0) } : nil
-        if !editing, !event.isARepeat, let digit, selectChoice(digit, on: surface) {
+        if cardKey(event, in: window, on: surface, editing: editing) {
             return nil
         }
         guard event.keyCode == 53, !window.composing else { return event }
@@ -94,9 +160,7 @@ extension MacAppCoordinator {
 
     private func pasteImage(on surface: MacSurface) -> Bool {
         let board = NSPasteboard.general
-        guard let id = surface.selection, let request = workspace.store?.cache.requests[id],
-              [.choice, .response].contains(InteractionKind(request.interaction)),
-              let editor = workspace.activeEditor(for: request, surface: surface), editor.writable,
+        guard let editor = replyEditor(on: surface),
               board.availableType(from: [.string, .fileURL]) == nil,
               let image = board.data(forType: .png) ?? board.data(forType: .tiff).flatMap({
                   NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])

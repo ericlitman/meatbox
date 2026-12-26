@@ -53,6 +53,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         !surface.detached && surface.page != .collapsed
     }
 
+    var sheetAttached: Bool {
+        panel.attachedSheet != nil || detached?.attachedSheet != nil
+    }
+
     var detachedWindowVisible: Bool {
         detached?.isVisible == true
     }
@@ -120,13 +124,17 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             }
         }
         panel.visiting = true
-        if !panel.isVisible || page != surface.page {
+        let opening = !panel.isVisible || page != surface.page
+        if opening {
             panel.captureOutgoing(host)
             surface.heavyAttachmentsReady = false
         }
         surface.navigate(page)
         position()
         panel.makeKeyAndOrderFront(nil)
+        if opening, page.isReview {
+            panel.makeFirstResponder(nil)
+        }
         visibilityChanged()
         if page != .pairing, page != .setup, let controller = surface.workspace.notifications {
             Task {
@@ -138,7 +146,11 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func back() {
-        visit(.inbox)
+        if surface.detached {
+            show(.inbox)
+        } else {
+            visit(.inbox)
+        }
     }
 
     func dismiss(keyboard: Bool = false) {
@@ -326,6 +338,9 @@ extension NotchPanelController {
         }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+        if surface.selection != nil {
+            window.makeFirstResponder(nil)
+        }
         position()
     }
 

@@ -15,6 +15,17 @@ final class MacSurface {
             }
             return false
         }
+
+        var shortcut: MacShortcutPage {
+            switch self {
+            case .collapsed: .collapsed
+            case .peek: .peek
+            case .pairing: .pairing
+            case .setup: .setup
+            case .inbox: .inbox
+            case .review: .review
+            }
+        }
     }
 
     let id = UUID()
@@ -39,6 +50,8 @@ final class MacSurface {
     var changed: RequestId?
     var stale = false
     var submit: (() -> Void)?
+    var focused = false
+    var cardFocus: MacCardFocus?
     var retrySave = false
     private var tracked: RequestId?
     private var peekHeld: PendingDecisionSummary?
@@ -107,6 +120,21 @@ final class MacSurface {
         peekHeld = rows[index + offset]
     }
 
+    var returnSends: Bool {
+        !focused || [.options, .image, .send].contains(cardFocus)
+    }
+
+    var place: (rows: [PendingDecisionSummary], index: Int)? {
+        let rows = eligible
+        guard let index = rows.firstIndex(where: { $0.id == selection }) else { return nil }
+        return (rows, index)
+    }
+
+    func neighbor(_ offset: Int) -> RequestId? {
+        guard let (rows, index) = place, rows.indices.contains(index + offset) else { return nil }
+        return rows[index + offset].id
+    }
+
     var eligible: [PendingDecisionSummary] {
         guard let store = workspace.store else { return [] }
         return InboxOrdering.project(store.cache, freshness: store.freshness).rows.filter(\.counted)
@@ -171,6 +199,7 @@ final class MacSurface {
         }
         guard previous != selection else { return }
         submit = nil
+        cardFocus = nil
         if let previous {
             if let revision = workspace.store?.cache.requests[previous]?.revision.revision {
                 workspace.store?.flushDraft(previous, revision: revision)

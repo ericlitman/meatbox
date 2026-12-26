@@ -129,6 +129,7 @@ struct ChoiceButton: View {
         }
         #if os(macOS)
         .buttonStyle(ReaderButton(selected: chosen))
+        .cardFocus(.options)
         #else
         .buttonStyle(.plain)
         .frame(minHeight: Appearance.target)
@@ -138,9 +139,17 @@ struct ChoiceButton: View {
         .disabled(!review.editable || !review.canSelect(choice))
     }
 
+    private var unselectedSymbol: String {
+        #if os(macOS)
+            review.ordinal(for: choice).map { "\($0).circle" } ?? "circle"
+        #else
+            "circle"
+        #endif
+    }
+
     private func label(selected: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            Image(systemName: selected ? "checkmark.circle.fill" : unselectedSymbol)
                 .foregroundStyle(selected ? Color.meatbox : palette.metadata)
                 .contentTransition(.opacity)
                 .animation(reduced ? nil : .easeOut(duration: 0.14), value: selected)
