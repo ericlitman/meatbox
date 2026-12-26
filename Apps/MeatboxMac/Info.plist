@@ -3,6 +3,19 @@
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>MeatboxRelease</key>
+	<string>$(MEATBOX_RELEASE)</string>
+	<key>MeatboxArchives</key>
+	<dict>
+		<key>darwin-arm64</key>
+		<string>$(MEATBOX_ARCHIVE_DARWIN_ARM64)</string>
+		<key>darwin-x64</key>
+		<string>$(MEATBOX_ARCHIVE_DARWIN_X64)</string>
+		<key>linux-arm64</key>
+		<string>$(MEATBOX_ARCHIVE_LINUX_ARM64)</string>
+		<key>linux-x64</key>
+		<string>$(MEATBOX_ARCHIVE_LINUX_X64)</string>
+	</dict>
 	<key>T3DeliveryAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.meatbox.t3-delivery</string>
 	<key>ICloudContainer</key>

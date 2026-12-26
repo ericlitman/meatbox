@@ -511,3 +511,132 @@ fn publisher_failure_does_not_print_grant_or_token() {
         assert!(!text.contains("mbx_"));
     }
 }
+
+struct Host(tempfile::TempDir);
+
+impl Host {
+    const BINARY: &'static str = ".local/share/meatbox/bin/meatbox";
+
+    fn new(version: &str) -> Self {
+        let host = Self(tempfile::tempdir().unwrap());
+        host.write(".claude.json", "{}");
+        host.install(version);
+        host
+    }
+
+    fn install(&self, version: &str) -> String {
+        let script = format!("#!/bin/sh\necho meatbox {version}\n");
+        self.write(Self::BINARY, &script);
+        std::fs::set_permissions(self.path(Self::BINARY), Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn run(&self, binary: &Path, args: &[&str]) -> Value {
+        let output = Command::new(binary)
+            .env_clear()
+            .env("HOME", self.0.path())
+            .env("PATH", "/usr/bin:/bin")
+            .arg("--state-dir")
+            .arg(self.path(".meatbox"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn update(&self, flags: &[&str]) -> Value {
+        let binary = self.path(Self::BINARY);
+        let args = [
+            &["setup", "update", "--binary", binary.to_str().unwrap()],
+            flags,
+        ]
+        .concat();
+        self.run(Path::new(env!("CARGO_BIN_EXE_meatbox")), &args)
+    }
+
+    fn updated(&self) -> bool {
+        std::fs::read(self.path(Self::BINARY)).unwrap()
+            == std::fs::read(env!("CARGO_BIN_EXE_meatbox")).unwrap()
+    }
+}
+
+#[test]
+fn update_replaces_only_an_older_copy() {
+    for (version, outcome, release) in [
+        ("0.0.9", "updated", env!("CARGO_PKG_VERSION")),
+        ("0.1.0", "current", env!("CARGO_PKG_VERSION")),
+        ("9.0.0", "newer", "9.0.0"),
+    ] {
+        let host = Host::new(version);
+        let script = host.read(Host::BINARY);
+        let report = serde_json::json!({"outcome":outcome,"release":release});
+        assert_eq!(host.update(&[]), report);
+        assert_eq!(host.updated(), outcome == "updated");
+        assert!(host.updated() || host.read(Host::BINARY) == script);
+        assert!(!host.path(".local/share/meatbox/skills").exists());
+        assert!(!host.path(".claude/settings.json").exists());
+    }
+}
+
+#[test]
+fn update_refreshes_the_skill_and_respects_the_user() {
+    let host = Host::new("0.0.9");
+    let skill = ".local/share/meatbox/skills/meatbox/SKILL.md";
+    assert_eq!(host.update(&[])["outcome"], "updated");
+    host.run(&host.path(Host::BINARY), &["install"]);
+    let current = host.read(skill);
+    let hook = || host.read(".claude/settings.json");
+    assert!(hook().contains(host.path(Host::BINARY).to_str().unwrap()));
+    std::fs::remove_dir_all(host.path(".local/share/meatbox/skills/meatbox")).unwrap();
+    assert_eq!(host.update(&[])["outcome"], "current");
+    assert_eq!(host.read(skill), current);
+
+    host.write(skill, "edited");
+    host.run(&host.path(Host::BINARY), &["hook", "off"]);
+    host.install("0.0.9");
+    assert_eq!(host.update(&[])["outcome"], "updated");
+    assert_eq!(host.read(skill), "edited");
+    assert!(!host.path(".claude/settings.json").exists() || !hook().contains("hook check"));
+}
+
+#[test]
+fn update_leaves_a_server_that_meatbox_did_not_set_up() {
+    let unit = if cfg!(target_os = "macos") {
+        "Library/LaunchAgents/org.meatbox.server.plist"
+    } else {
+        ".config/systemd/user/meatbox.service"
+    };
+    for evidence in [unit, ".meatbox/server/meatbox.sqlite3"] {
+        let host = Host::new("0.0.9");
+        host.write(evidence, "synthetic");
+        let script = host.read(Host::BINARY);
+        let report = serde_json::json!({"outcome":"unmanaged","release":"0.0.9"});
+        assert_eq!(host.update(&[]), report);
+        assert_eq!(host.read(Host::BINARY), script);
+        let script = host.install("9.0.0");
+        assert_eq!(host.update(&["--allow-unmanaged"])["outcome"], "newer");
+        assert_eq!(host.read(Host::BINARY), script);
+        host.install("0.0.9");
+        assert_eq!(host.update(&["--allow-unmanaged"])["outcome"], "updated");
+        assert!(host.updated());
+        assert_eq!(host.read(evidence), "synthetic");
+        std::fs::remove_file(host.path(Host::BINARY)).unwrap();
+        assert_eq!(host.update(&[])["outcome"], "updated");
+        assert!(host.updated());
+    }
+}

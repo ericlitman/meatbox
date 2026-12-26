@@ -247,22 +247,28 @@ struct SetupServerView: View {
 extension SetupServerView {
     private var installCommand: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(Self.command).font(.system(.caption, design: .monospaced))
+            Text(command).font(.system(.caption, design: .monospaced))
             Button(copied ? "Copied" : "Copy install command") {
                 guard !SetupFixtures.enabled else { return }
                 NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(Self.command, forType: .string)
+                copied = NSPasteboard.general.setString(command, forType: .string)
             }.buttonStyle(ReaderButton())
         }
     }
 
-    private static let install = """
-    \(LinkedHostSetup.pinnedInstall) && \\
-    \(LinkedHostSetup.binary)
-    """
-    static let installer = install + " setup"
-    private static let command = """
-    : "${MEATBOX_PUBLIC_URL:?Set MEATBOX_PUBLIC_URL to the HTTPS URL of this host}" && \\
-    \(install) serve --bootstrap-owner --public-url "$MEATBOX_PUBLIC_URL"
-    """
+    static func installer(release: CLIRelease?) -> String {
+        let install = release.map { $0.installCommand() + " >/dev/null && " } ?? ""
+        return install + LinkedHostSetup.binary + " setup"
+    }
+
+    private var command: String {
+        let install = CLIRelease.current.map {
+            $0.installCommand(allowUnmanaged: true) + " && \\\n"
+        } ?? ""
+        return """
+        : "${MEATBOX_PUBLIC_URL:?Set MEATBOX_PUBLIC_URL to the HTTPS URL of this host}" && \\
+        \(install)\(LinkedHostSetup.binary) serve --bootstrap-owner \
+        --public-url "$MEATBOX_PUBLIC_URL"
+        """
+    }
 }

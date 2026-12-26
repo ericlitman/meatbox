@@ -94,7 +94,9 @@
             try save(Receipt(generation: client.generation, thread: thread))
         }
 
-        public static func schema(_ fields: [String: String], claim: Bool = false) -> JSONValue {
+        public static func schema(
+            _ fields: [String: String], claim: Bool = false, optional: Set<String> = []
+        ) -> JSONValue {
             var properties = fields.mapValues { JSONValue.object(["type": .string($0)]) }
             if claim {
                 properties["claim"] = schema([
@@ -106,7 +108,8 @@
             return .object([
                 "type": .string("object"), "additionalProperties": .bool(false),
                 "properties": .object(properties),
-                "required": .array(properties.keys.sorted().map { .string($0) }),
+                "required": .array(properties.keys.filter { !optional.contains($0) }
+                    .sorted().map { .string($0) }),
             ])
         }
 
@@ -293,7 +296,7 @@
             return .running
         }
 
-        private func archive(_ receipt: Receipt) async throws {
+        func archive(_ receipt: Receipt) async throws {
             if let thread = receipt.thread {
                 _ = try? await client.call("t3_thread_organize", [
                     "environmentId": .string(host), "threadId": .string(thread),
@@ -346,44 +349,18 @@
                 && Self.terminal.contains(result["status"]?.string ?? "")
         }
 
-        static let pinnedInstall = """
-        file=$(mktemp) && \\
-        curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
-        37f4846268ae3c568947304fbd31f4c88902ce81/scripts/install.sh && \\
-        if command -v sha256sum >/dev/null; then sum=$(sha256sum "$file"); \
-        else sum=$(shasum -a 256 "$file"); fi && \\
-        test "${sum%% *}" = \
-        6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
-        sh "$file" --version v0.1.2 --install-dir "$HOME/.local/share/meatbox/bin"
-        """
-
         static let binary = #""$HOME/.local/share/meatbox/bin/meatbox""#
 
         static func publisherCommand(
             url: String, accountId: String, key: String, environment: String,
-            grant: String? = nil
+            grant: String? = nil, release: CLIRelease? = .current
         ) -> String {
             let command = """
             \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
             --key=\(quote(key)) --environment-id \(quote(environment))
             """
-            let ready = grant == nil
-                ? "\(binary) setup publisher --help >/dev/null 2>&1"
-                : "\(binary) setup publisher --help 2>&1 | grep -q -- '--grant'"
-            let install = """
-            if ! test -x \(binary) || ! \(ready); then
-            \(pinnedInstall)
-            fi
-            """
-            guard let grant else {
-                return "\(install) && \(command)"
-            }
-            return """
-            \(install) && if ! \(ready); then
-            echo 'Install a Meatbox CLI with publisher grant support and retry.' >&2
-            exit 1
-            fi && \(command) --grant=\(quote(grant))
-            """
+            let install = release.map { $0.installCommand() + " >/dev/null && " } ?? ""
+            return install + command + (grant.map { " --grant=\(quote($0))" } ?? "")
         }
 
         static func quote(_ value: String) -> String {

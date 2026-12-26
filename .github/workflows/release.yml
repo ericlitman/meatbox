@@ -71,6 +71,9 @@ jobs:
             export "CC_${target_lower}=musl-gcc"
             export "CARGO_TARGET_${target_upper}_LINKER=musl-gcc"
           fi
+          tag=$(scripts/apple-signing.sh version | sed -n 's/^RELEASE_TAG=v//p')
+          echo "MEATBOX_RELEASE=${tag:?}" >> "$GITHUB_ENV"
+          export MEATBOX_RELEASE="$tag"
           cargo build --release --locked -p meatbox-cli --target "$TARGET"
       - name: Verify linkage and smoke-test binary
         env:
@@ -106,7 +109,7 @@ jobs:
             fi
           fi
           if [ "$RUN_SMOKE" = "true" ]; then
-            "$bin" --version
+            test "$("$bin" --version)" = "meatbox $MEATBOX_RELEASE"
             "$bin" serve --check
           fi
       - name: Package archive
@@ -156,7 +159,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.enabled == 'true'
         with:
-          pattern: meatbox-darwin-*
+          pattern: meatbox-*
           path: artifacts
       - name: Select Xcode 26.3
         if: steps.gate.outputs.enabled == 'true'
@@ -169,6 +172,11 @@ jobs:
         id: version
         run: |
           scripts/apple-signing.sh version | tee -a "$GITHUB_ENV" "$GITHUB_OUTPUT"
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            digest=$(shasum -a 256 "artifacts/meatbox-$platform/meatbox-$platform.tar.gz")
+            setting=$(printf '%s' "$platform" | tr 'a-z-' 'A-Z_')
+            echo "MEATBOX_ARCHIVE_$setting=${digest%% *}" >> "$GITHUB_ENV"
+          done
           for arch in arm64 x64; do
             dir="artifacts/meatbox-darwin-$arch"
             tar -xzf "$dir/meatbox-darwin-$arch.tar.gz" -C "$dir" meatbox
@@ -231,6 +239,11 @@ jobs:
             MEATBOX_ICLOUD_ENVIRONMENT=Production \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_MAC_PROFILE_PATH="$MAC_PROFILE_PATH" \
             MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
+            MEATBOX_RELEASE="${RELEASE_TAG#v}" \
+            MEATBOX_ARCHIVE_DARWIN_ARM64="$MEATBOX_ARCHIVE_DARWIN_ARM64" \
+            MEATBOX_ARCHIVE_DARWIN_X64="$MEATBOX_ARCHIVE_DARWIN_X64" \
+            MEATBOX_ARCHIVE_LINUX_ARM64="$MEATBOX_ARCHIVE_LINUX_ARM64" \
+            MEATBOX_ARCHIVE_LINUX_X64="$MEATBOX_ARCHIVE_LINUX_X64" \
             MEATBOX_SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" \
             MEATBOX_SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY"
 
@@ -278,6 +291,19 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :SUAutomaticallyUpdate' "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist"
           otool -arch arm64 -L "$app/Contents/MacOS/Meatbox" | grep -F 'FoundationModels.framework'
+          python3 - "$app/Contents/Info.plist" <<'PY'
+          import hashlib, os, pathlib, plistlib, sys
+
+          info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          assert "v" + info["MeatboxRelease"] == os.environ["RELEASE_TAG"], info["MeatboxRelease"]
+          platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]
+          assert info["MeatboxArchives"] == {
+              name: hashlib.sha256(
+                  pathlib.Path(f"artifacts/meatbox-{name}/meatbox-{name}.tar.gz").read_bytes()
+              ).hexdigest()
+              for name in platforms
+          }, info["MeatboxArchives"]
+          PY
           python3 - "$app" "$helper" "$cli" <<'PY'
           import os, plistlib, subprocess, sys
 
@@ -563,7 +589,8 @@ jobs:
               proc = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True)
               elapsed = time.monotonic() - t0
               print(f"{binary}: rc={proc.returncode} elapsed={elapsed:.4f}s out={proc.stdout.strip()!r}")
-              if proc.returncode != 0 or not proc.stdout.strip() or elapsed >= 2.0:
+              expected = "meatbox " + os.environ["RELEASE_TAG"].removeprefix("v")
+              if proc.returncode != 0 or proc.stdout.strip() != expected or elapsed >= 2.0:
                   sys.exit(1)
           PY
       - name: Verify published Meatbox.dmg

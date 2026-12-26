@@ -78,7 +78,11 @@ enum LocalInstallation {
                 guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
                       try await enrollment.resume(local.account)
                 else { throw PairingProblem.changed }
-                try await Task.detached { try installCLI(binary) }.value
+                try await Task.detached {
+                    if try installCLI(binary) {
+                        try? skill("install", binary: cliDestination)
+                    }
+                }.value
                 UserDefaults.standard.set(
                     MacServiceHelperController.currentBuild, forKey: "installedCLIBuild"
                 )
@@ -104,37 +108,30 @@ enum LocalInstallation {
               UserDefaults.standard.string(forKey: "installedCLIBuild") != currentBuild,
               FileManager.default.fileExists(atPath: cliDestination.path) else { return }
         do {
-            try await Task.detached { try installCLI(source) }.value
+            try await Task.detached { _ = try installCLI(source) }.value
             UserDefaults.standard.set(currentBuild, forKey: "installedCLIBuild")
         } catch {}
     }
 
-    private static func installCLI(_ source: URL) throws {
+    private static func installCLI(_ source: URL) throws -> Bool {
         let manager = FileManager.default
-        let folder = cliDestination.deletingLastPathComponent()
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let destination = cliDestination
-        let staged = folder.appending(component: UUID().uuidString)
-        try manager.copyItem(at: source, to: staged)
-        defer { try? manager.removeItem(at: staged) }
-        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged.path)
-        let check = Process()
-        check.executableURL = staged
-        check.arguments = ["local", "initialize", "--help"]
-        check.standardOutput = FileHandle.nullDevice
-        try check.run()
-        check.waitUntilExit()
-        guard check.terminationStatus == 0 else { throw CocoaError(.executableNotLoadable) }
-        if manager.fileExists(atPath: destination.path) {
-            _ = try manager.replaceItemAt(destination, withItemAt: staged,
-                                          options: .usingNewMetadataOnly)
-        } else {
-            try manager.moveItem(at: staged, to: destination)
-        }
-        try? skill("install", binary: destination)
+        try manager.createDirectory(at: cliDestination.deletingLastPathComponent(),
+                                    withIntermediateDirectories: true)
+        let task = Process()
+        let output = Pipe()
+        task.executableURL = source
+        task.arguments = ["setup", "update", "--binary", cliDestination.path, "--allow-unmanaged"]
+        task.standardOutput = output
+        try task.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw CocoaError(.executableNotLoadable) }
+        let update = try JSONDecoder().decode(JSONValue.self, from: data)
+        guard update["outcome"] != .string("newer") else { return false }
         let bin = URL.homeDirectory.appending(path: ".local/bin")
         try? manager.createDirectory(at: bin, withIntermediateDirectories: true)
         try? manager.createSymbolicLink(at: bin.appending(path: "meatbox"),
-                                        withDestinationURL: destination)
+                                        withDestinationURL: cliDestination)
+        return true
     }
 }

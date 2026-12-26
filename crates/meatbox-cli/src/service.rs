@@ -12,10 +12,28 @@ pub struct Unit {
     uid: u32,
 }
 
+pub enum Ownership {
+    Ours {
+        unit: Unit,
+        account_id: String,
+        key: String,
+    },
+    NotOurs,
+    None,
+}
+
+fn unit_path(home: &Path) -> PathBuf {
+    home.join(if cfg!(target_os = "macos") {
+        "Library/LaunchAgents/org.meatbox.server.plist"
+    } else {
+        ".config/systemd/user/meatbox.service"
+    })
+}
+
 fn run(program: &str, args: &[&str]) -> Result<()> {
     let output = Command::new(program).args(args).output()?;
     if !output.status.success() {
-        return Err(format!("{program} could not start the Meatbox user service").into());
+        return Err(format!("{program} could not control the Meatbox user service").into());
     }
     Ok(())
 }
@@ -58,22 +76,18 @@ impl Unit {
                 return Err("unsupported service path".into());
             }
         }
-        let (path, content) = if cfg!(target_os = "macos") {
-            (
-                home.join("Library/LaunchAgents/org.meatbox.server.plist"),
-                format!(
-                    r#"<plist version="1.0"><dict>
+        let path = unit_path(&home);
+        let content = if cfg!(target_os = "macos") {
+            format!(
+                r#"<plist version="1.0"><dict>
 <key>Label</key><string>org.meatbox.server</string>
 <key>ProgramArguments</key><array><string>{exe}</string><string>--state-dir</string>
 <string>{dir}</string><string>serve</string><string>--bind</string><string>{DEFAULT_BIND_ADDR}</string></array>
 <key>KeepAlive</key><true/></dict></plist>"#
-                ),
             )
         } else {
-            (
-                home.join(".config/systemd/user/meatbox.service"),
-                format!(
-                    r#"[Unit]
+            format!(
+                r#"[Unit]
 Description=Meatbox
 [Service]
 ExecStart="{exe}" --state-dir "{dir}" serve --bind {DEFAULT_BIND_ADDR}
@@ -81,7 +95,6 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 "#
-                ),
             )
         };
         if let Ok(meta) = path.symlink_metadata() {
@@ -96,6 +109,98 @@ WantedBy=default.target
         Ok(Self { path, content, uid })
     }
 
+    pub fn classify(state: &Path, exe: &Path) -> Result<Ownership> {
+        let home = PathBuf::from(env::var_os("HOME").ok_or("missing HOME")?);
+        let uid = home.metadata()?.uid();
+        let path = unit_path(&home);
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let data = state.join("server/meatbox.sqlite3");
+                return Ok(if data.try_exists()? {
+                    Ownership::NotOurs
+                } else {
+                    Ownership::None
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let owned = || -> Option<Ownership> {
+            if !meta.is_file() || meta.uid() != uid {
+                return None;
+            }
+            let content = fs::read_to_string(&path).ok()?;
+            let names = |path: &Path| {
+                path.to_str().is_some_and(|path| {
+                    content.contains(&if cfg!(target_os = "macos") {
+                        format!("<string>{path}</string>")
+                    } else {
+                        format!("\"{path}\"")
+                    })
+                })
+            };
+            if !names(exe)
+                || !names(state)
+                || fs::read_to_string(state.join("service-receipt")).ok()? != content
+            {
+                return None;
+            }
+            let saved: Value =
+                serde_json::from_slice(&fs::read(state.join("remote.json")).ok()?).ok()?;
+            Some(Ownership::Ours {
+                account_id: saved["claim"]["accountId"].as_str()?.to_owned(),
+                key: saved["claim"]["publicKeyEd25519"].as_str()?.to_owned(),
+                unit: Self {
+                    path: path.clone(),
+                    content,
+                    uid,
+                },
+            })
+        };
+        Ok(owned().unwrap_or(Ownership::NotOurs))
+    }
+
+    fn target(&self) -> String {
+        format!("gui/{}/org.meatbox.server", self.uid)
+    }
+
+    fn loaded(&self) -> bool {
+        run("launchctl", &["print", &self.target()]).is_ok()
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        if !cfg!(target_os = "macos") {
+            return run("systemctl", &["--user", "stop", "meatbox.service"]);
+        }
+        while self.loaded() {
+            let _ = run("launchctl", &["bootout", &self.target()]);
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    pub fn start_service(&self) -> Result<()> {
+        if !cfg!(target_os = "macos") {
+            let _ = run("systemctl", &["--user", "reset-failed", "meatbox.service"]);
+            return run("systemctl", &["--user", "start", "meatbox.service"]);
+        }
+        if self.loaded() {
+            return Ok(());
+        }
+        self.bootstrap()
+    }
+
+    fn bootstrap(&self) -> Result<()> {
+        run(
+            "launchctl",
+            &[
+                "bootstrap",
+                &format!("gui/{}", self.uid),
+                self.path.to_str().ok_or("invalid path")?,
+            ],
+        )
+    }
+
     pub fn start(&self, state: &Path) -> Result<&'static str> {
         let parent = self.path.parent().ok_or("invalid service path")?;
         fs::create_dir_all(parent)?;
@@ -108,15 +213,7 @@ WantedBy=default.target
             file.persist_noclobber(&self.path)?;
         }
         if cfg!(target_os = "macos") {
-            let domain = format!("gui/{}", self.uid);
-            run(
-                "launchctl",
-                &[
-                    "bootstrap",
-                    &domain,
-                    self.path.to_str().ok_or("invalid path")?,
-                ],
-            )?;
+            self.bootstrap()?;
         } else {
             run("systemctl", &["--user", "daemon-reload"])?;
             run(
@@ -172,11 +269,7 @@ WantedBy=default.target
 
     pub fn status(&self) -> Result<&'static str> {
         if cfg!(target_os = "macos") {
-            let domain = format!("gui/{}", self.uid);
-            run(
-                "launchctl",
-                &["print", &format!("{domain}/org.meatbox.server")],
-            )?;
+            run("launchctl", &["print", &self.target()])?;
             Ok("LaunchAgent loaded. Requires login and an awake Mac.")
         } else {
             run("systemctl", &["--user", "is-active", "meatbox.service"])?;

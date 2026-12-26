@@ -369,6 +369,7 @@ extension MacWorkspace {
         await pushTransports.removeValue(forKey: current.id)?.stop()
         try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
+        RemoteServerHosts[current.id] = nil
         try save(accounts.filter { $0.id != current.id })
         updateCloud { [cloudAlerts] in try await cloudAlerts?.deleteAlerts(for: current.id) }
         if let next = accounts.first {
