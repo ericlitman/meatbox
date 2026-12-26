@@ -70,8 +70,9 @@ public enum BackgroundRun: Equatable, Sendable {
 
     public static func validAbsoluteURL(_ value: String) -> URL? {
         guard !value.isEmpty,
-              !value.unicodeScalars
-              .contains(where: { $0.properties.isWhitespace || $0.value < 32 || $0.value == 127 }),
+              !value.unicodeScalars.contains(where: {
+                  $0.properties.isWhitespace || $0.properties.generalCategory == .control
+              }),
               let colon = value.firstIndex(of: ":") else { return nil }
         let scheme = value[..<colon]
         guard let first = scheme.first, first.isASCII, first.isLetter,
@@ -154,7 +155,9 @@ public enum BackgroundRun: Equatable, Sendable {
         var brackets = 0
         while end < characters.count {
             let character = characters[end]
-            let control = character.unicodeScalars.contains { $0.value < 32 }
+            let control = character.unicodeScalars.contains {
+                $0.properties.generalCategory == .control
+            }
             if character.isWhitespace || control {
                 break
             }

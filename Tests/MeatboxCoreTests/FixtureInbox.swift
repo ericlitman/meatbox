@@ -1,0 +1,1 @@
+../../Apps/MeatboxiOS/Sources/FixtureInbox.swift
