@@ -25,7 +25,7 @@ extension IOSRequestReaderView {
             }
         case .permission: permission
         case let .subset(spec):
-            SubsetSelectioniOSView(
+            SubsetSelectionView(
                 request: request,
                 spec: spec,
                 selected: selection(spec),

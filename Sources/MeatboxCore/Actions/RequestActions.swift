@@ -336,13 +336,6 @@ public struct InboxActionController: Sendable {
         return try RequestDeepLink(pairs: raw)
     }
 
-    public static func resolve(_ url: URL, account: AccountId) throws -> RequestId {
-        guard let link = try? parseRequestLink(url), link.accountId == account else {
-            throw InboxError.wrongAccount
-        }
-        return link.requestId
-    }
-
     public func ensureConversation(for requestId: RequestId) async throws -> URL {
         try await engine.ensureConversation(for: requestId)
     }

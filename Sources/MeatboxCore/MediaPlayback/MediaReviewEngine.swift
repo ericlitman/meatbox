@@ -95,15 +95,10 @@ public extension DraftDocument {
 
     mutating func addNote(_ text: String, at anchor: PlayheadAnchor) {
         guard text.hasText else { return }
-        let note = MediaItemNote(itemId: anchor.itemId, attachmentDigest: anchor.attachmentDigest,
-                                 playheadMs: anchor.playheadMs, point: anchor.point, text: text)
-        edit(anchor.itemId, digest: anchor.attachmentDigest) { fields in
-            var review = fields.ratingDraft.flatMap {
-                try? JSONDecoder().decode(ItemReview.self, from: Data($0.utf8))
-            } ?? ItemReview()
-            review.notes.append(note)
-            fields.encode(review)
-        }
+        record([MediaItemNote(
+            itemId: anchor.itemId, attachmentDigest: anchor.attachmentDigest,
+            playheadMs: anchor.playheadMs, point: anchor.point, text: text
+        )])
     }
 
     mutating func remember(playheadMs: Int64, for item: StudyItem) {
@@ -114,6 +109,18 @@ public extension DraftDocument {
 }
 
 extension DraftDocument {
+    mutating func record(_ notes: [MediaItemNote]) {
+        for note in notes {
+            edit(note.itemId, digest: note.attachmentDigest) { fields in
+                var review = fields.ratingDraft.flatMap {
+                    try? JSONDecoder().decode(ItemReview.self, from: Data($0.utf8))
+                } ?? ItemReview()
+                review.notes.append(note)
+                fields.encode(review)
+            }
+        }
+    }
+
     func review(of item: StudyItem) -> ItemReview {
         payload(ItemReview.self, item: item.id, digest: item.attachmentDigest) ?? ItemReview()
     }

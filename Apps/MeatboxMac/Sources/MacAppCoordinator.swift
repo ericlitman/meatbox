@@ -130,17 +130,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
     private func follow(_ route: NotificationRoute) {
         routing += 1
         switch route {
-        case .review, .receipt:
-            guard workspace.store != nil else { return }
-            show(route)
-        case .unavailable:
-            show(route)
-        }
-    }
-
-    private func show(_ route: NotificationRoute) {
-        switch route {
         case let .review(id, _), let .receipt(id, _, _):
+            guard workspace.store != nil else { return }
             open(id)
         case let .unavailable(reason):
             workspace.message = reason.explanation

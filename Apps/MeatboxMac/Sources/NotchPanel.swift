@@ -206,7 +206,7 @@ final class NotchPanel: NSPanel {
         let local = convertFromScreen(rect)
         let shape = state.shape
         body.layer?.opacity = Float(state.opacity)
-        body.maskLayer.path = NotchBodyView.outline(in: local, ear: shape.ear,
+        body.maskLayer.path = NotchGeometry.outline(in: local, ear: shape.ear,
                                                     bottomRadius: shape.bottomRadius,
                                                     topRadius: shape.topRadius)
         shadow.opacity = Float(state.shadowOpacity)
@@ -309,7 +309,7 @@ extension NotchPanel {
         shadow.opacity = 0
         shadow.frame = decoration.convertFromScreen(layout.frame)
         let shape = NotchShapeState(layout.mode, flat: layout.geometry.neck == nil)
-        shadow.shadowPath = NotchBodyView.outline(in: shadow.bounds, ear: shape.ear,
+        shadow.shadowPath = NotchGeometry.outline(in: shadow.bounds, ear: shape.ear,
                                                   bottomRadius: shape.bottomRadius,
                                                   topRadius: shape.topRadius)
         shadowTarget = layout

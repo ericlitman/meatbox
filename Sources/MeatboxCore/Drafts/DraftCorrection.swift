@@ -75,18 +75,6 @@ private extension DraftDocument {
         }
     }
 
-    mutating func record(_ notes: [MediaItemNote]) {
-        for note in notes {
-            edit(note.itemId, digest: note.attachmentDigest) { fields in
-                var review = fields.ratingDraft.flatMap {
-                    try? JSONDecoder().decode(ItemReview.self, from: Data($0.utf8))
-                } ?? ItemReview()
-                review.notes.append(note)
-                fields.encode(review)
-            }
-        }
-    }
-
     mutating func seed(_ answer: BuildAnswer) {
         observedBuild = answer.observedBuild
         let key = DeviceCheckEngine.digest(answer.observedBuild)

@@ -55,8 +55,6 @@ public enum AccountBrand {}
 public typealias AccountId = Identifier<AccountBrand>
 public enum PublisherBrand {}
 public typealias PublisherId = Identifier<PublisherBrand>
-public enum AttemptBrand {}
-public typealias AttemptId = Identifier<AttemptBrand>
 
 public struct IdempotencyKey: ContractString, Hashable {
     public let stringValue: String
