@@ -127,12 +127,6 @@ fn manifest_schema(revision: bool) -> Value {
         "properties":properties,"required":required})
 }
 
-fn warnings(receipt: &Value) -> Value {
-    use serde::Deserialize;
-    let request = meatbox_core::DecisionRequest::deserialize(&receipt["request"]);
-    json!(request.map(|r| r.quality_warnings()).unwrap_or_default())
-}
-
 fn tools() -> Vec<Value> {
     let context = json!({"type":"object","additionalProperties":false,
         "properties":{"environmentId":{"type":"string"},"threadId":{"type":"string"},
@@ -623,34 +617,9 @@ impl Session<'_> {
                 .unwrap_or(json!("check"));
             let mut result =
                 inbox::create_request(conn, account, caller, input, Some(files), check)?;
-            if let Ok(request) =
-                serde_json::from_value::<meatbox_core::DecisionRequest>(result["request"].clone())
-            {
-                let html_warnings = result["warnings"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|warning| {
-                        let code = warning["code"].as_str()?;
-                        let path = warning["path"].as_str()?.to_owned();
-                        Some(match code {
-                            "embedded_brief_images" => {
-                                meatbox_core::html_brief::embedded_brief_images(path)
-                            }
-                            "linked_brief_images" => {
-                                meatbox_core::html_brief::linked_brief_images(path)
-                            }
-                            _ => return None,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                result["warnings"] = json!(
-                    meatbox_core::AuthoringDiagnostics::collect(&request, html_warnings).warnings
-                );
-            }
             if check {
                 return Ok(json!({"pass":true,"issues":[],"resolvedProject":project,
-                "warnings":result.get("warnings").cloned().unwrap_or_else(|| warnings(&result)),
+                "warnings":result["warnings"],
                 "attachments":result["request"]["evidence"]["attachments"],
                 "routeReady":ready}));
             }
@@ -676,17 +645,7 @@ impl Session<'_> {
                     let revision = json!({"revision":result["revision"]});
                     let mut published =
                         inbox::publish_request(conn, account, caller, rid, revision, None)?;
-                    if let Ok(request) = serde_json::from_value::<meatbox_core::DecisionRequest>(
-                        published["request"].clone(),
-                    ) {
-                        published["warnings"] = json!(
-                            meatbox_core::AuthoringDiagnostics::collect(
-                                &request,
-                                blobs::html_brief_warnings(conn, account, &request)
-                            )
-                            .warnings
-                        );
-                    }
+                    published["warnings"] = result["warnings"].take();
                     return Ok(published);
                 }
                 setup(&mut result)?;
@@ -717,15 +676,6 @@ impl Session<'_> {
                 let mut result =
                     inbox::revise_request(conn, account, caller, &rid, args, Some(files))
                         .map_err(project_fix)?;
-                let request: meatbox_core::DecisionRequest =
-                    serde_json::from_value(result["request"].clone()).map_err(|_| INTERNAL)?;
-                result["warnings"] = json!(
-                    meatbox_core::AuthoringDiagnostics::collect(
-                        &request,
-                        blobs::html_brief_warnings(conn, account, &request)
-                    )
-                    .warnings
-                );
                 if result["state"] == "staged" {
                     setup(&mut result)?;
                 }

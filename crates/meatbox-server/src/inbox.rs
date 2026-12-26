@@ -519,6 +519,10 @@ pub(super) fn receipt(r: &DecisionRequest) -> Value {
         "published":r.revision.state!=RequestState::Staged,"replayed":false,"request":r})
 }
 
+fn warnings(request: &DecisionRequest, html_warnings: Vec<core::QualityWarning>) -> Value {
+    json!(core::AuthoringDiagnostics::collect(request, html_warnings).warnings)
+}
+
 pub(super) fn ensure_links(value: &mut Value, account_id: &str) -> Result<()> {
     if value.get("cardUrl").is_some() && value.get("openUrl").is_some() {
         return Ok(());
@@ -607,12 +611,9 @@ pub(super) fn create_request(
                 let origin = t3_origin(conn, account, rid)?;
                 response = receipt(&current);
                 response["replayed"] = json!(true);
-                response["warnings"] = json!(
-                    meatbox_core::AuthoringDiagnostics::collect(
-                        &current,
-                        blobs::html_brief_warnings(conn, account, &current),
-                    )
-                    .warnings
+                response["warnings"] = warnings(
+                    &current,
+                    blobs::html_brief_warnings(conn, account, &current),
                 );
                 response["published"] = json!(published);
                 let staged = current.revision.state == RequestState::Staged
@@ -633,12 +634,9 @@ pub(super) fn create_request(
                 if let Ok(current) =
                     serde_json::from_value::<DecisionRequest>(response["request"].clone())
                 {
-                    response["warnings"] = json!(
-                        meatbox_core::AuthoringDiagnostics::collect(
-                            &current,
-                            blobs::html_brief_warnings(conn, account, &current),
-                        )
-                        .warnings
+                    response["warnings"] = warnings(
+                        &current,
+                        blobs::html_brief_warnings(conn, account, &current),
                     );
                 }
             }
@@ -731,7 +729,7 @@ pub(super) fn create_request(
     }
     if check {
         let mut result = receipt(&request);
-        result["warnings"] = json!(html_warnings);
+        result["warnings"] = warnings(&request, html_warnings);
         return Ok(result);
     }
     conn.execute(
@@ -751,10 +749,8 @@ pub(super) fn create_request(
     if setup {
         result["routeReady"] = json!(false);
     }
-    let mut saved = result.clone();
-    saved.as_object_mut().unwrap().remove("warnings");
-    let mut result = replay.save(conn, &project.project_id, saved)?;
-    result["warnings"] = json!(html_warnings);
+    let mut result = replay.save(conn, &project.project_id, result)?;
+    result["warnings"] = warnings(&request, html_warnings);
     Ok(result)
 }
 
@@ -1106,7 +1102,8 @@ pub(super) fn revise_request(
         at,
     )
     .map_err(Error::validation)?;
-    blobs::inspect_html_briefs(conn, account, &r, inline.as_deref().unwrap_or(&[]))?;
+    let html_warnings =
+        blobs::inspect_html_briefs(conn, account, &r, inline.as_deref().unwrap_or(&[]))?;
     if let Some(files) = inline {
         blobs::verify_inline(conn, account, &r, files, false)?;
     }
@@ -1115,7 +1112,9 @@ pub(super) fn revise_request(
         params![next, rid],
     )?;
     store_revision(conn, &r)?;
-    Ok(receipt(&r))
+    let mut result = receipt(&r);
+    result["warnings"] = warnings(&r, html_warnings);
+    Ok(result)
 }
 
 fn revision_state(r: &DecisionRequest, kind: &Value) -> RequestState {
