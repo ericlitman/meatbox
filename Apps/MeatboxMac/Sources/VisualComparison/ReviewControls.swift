@@ -129,6 +129,7 @@ struct ChoiceButton: View {
         }
         #if os(macOS)
         .buttonStyle(ReaderButton(selected: chosen))
+        .cardFocus(.options)
         #else
         .buttonStyle(.plain)
         .frame(minHeight: Appearance.target)
