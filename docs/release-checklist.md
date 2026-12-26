@@ -74,8 +74,9 @@ phone-lease release <lease-id>
    off the server's network. Otherwise say so in the note, for example
    `push flow; iCloud skipped, no test Apple Account`.
 
-Use Device Farm only when the agent iPhone is unavailable, with at most one run per candidate. It
-re-signs the app, which removes push, so record that push was not covered.
+Use [Device Farm](../.claude/skills/verify-meatbox/SKILL.md#release-checks) only when the agent
+iPhone is unavailable, with at most one run per candidate. It re-signs the app, which removes push,
+so record that push was not covered.
 
 ### Development-signed build
 

@@ -22,10 +22,11 @@ The driver uses port 9100 on the same host for MJPEG unless you pass `--mjpeg-ur
 
 ## Ticket check
 
-Build `MeatboxiOS` for the leased simulator and install it. The launch below uses canned
-data. When the change reaches a server or is on another screen, leave out `--demo-fixtures` and
-pair with the throwaway server from [Ticket checks](./SKILL.md#ticket-checks). Drive only the
-changed flow.
+Run the changed flow with `scripts/ui-check.py simulator`, as
+[Ticket checks](./SKILL.md#ticket-checks) describes. Add a test method to
+`Apps/MeatboxiOSUITests/Flows.swift` when no flow covers the change.
+
+For how Inbox or a decision card looks, launch with canned data instead:
 
 ```sh
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
@@ -35,7 +36,7 @@ xcrun simctl launch "$UDID" com.meatbox.ios \
   --demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"
 ```
 
-This needs no Bombadil or WebDriverAgent. The fixture and live campaigns below are not ticket
+Neither way needs Bombadil or WebDriverAgent. The fixture and live campaigns below are not ticket
 checks.
 
 ## Doctor
