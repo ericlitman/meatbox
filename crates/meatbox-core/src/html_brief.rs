@@ -154,7 +154,7 @@ fn closing_tag(value: &str, name: &str) -> Option<usize> {
         })
 }
 
-pub fn embedded_brief_images(path: String) -> QualityWarning {
+fn embedded_brief_images(path: String) -> QualityWarning {
     QualityWarning {
         code: "embedded_brief_images",
         path,
@@ -163,7 +163,7 @@ pub fn embedded_brief_images(path: String) -> QualityWarning {
     }
 }
 
-pub fn linked_brief_images(path: String) -> QualityWarning {
+fn linked_brief_images(path: String) -> QualityWarning {
     QualityWarning {
         code: "linked_brief_images",
         path,
