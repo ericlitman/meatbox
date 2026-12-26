@@ -271,6 +271,7 @@ impl<S: ServiceControl> ServerUpdate<'_, S> {
                 self.service.start()?;
                 clear(&self.state.join(SAVED))?;
                 sync_dir(self.state)?;
+                self.service.healthy()?;
                 return kept.map(|_| false);
             }
         }
@@ -489,21 +490,26 @@ mod tests {
 
     #[test]
     fn a_program_in_use_or_unknown_before_the_install_is_kept() {
-        for (recheck, outcome) in [
-            (Ok(true), Ok(false)),
-            (Err("unknown"), Err("unknown".to_owned())),
+        for (program, recheck, outcome) in [
+            ("old", Ok(true), Ok(false)),
+            ("old", Err("unknown"), Err("unknown".to_owned())),
+            ("broken", Ok(true), Err("no answer".to_owned())),
         ] {
             let host = Host::new();
+            host.write("bin", program);
             let inode = host.path("bin").metadata().unwrap().ino();
             let result = host.switch_unless("new", || {
                 assert!(host.path(SAVED).exists());
-                assert_eq!(host.read("bin"), "old");
+                assert_eq!(host.read("bin"), program);
                 recheck.map_err(Into::into)
             });
             assert_eq!(result.map_err(|e| e.to_string()), outcome);
-            assert_eq!(host.read("bin"), "old");
+            assert_eq!(host.read("bin"), program);
             assert_eq!(host.path("bin").metadata().unwrap().ino(), inode);
-            assert_eq!(host.read("server/meatbox.sqlite3"), "cards+old");
+            assert_eq!(
+                host.read("server/meatbox.sqlite3"),
+                format!("cards+{program}")
+            );
             assert!(!host.path(SAVED).exists());
             assert!(!host.path(BACKUP).exists());
         }
