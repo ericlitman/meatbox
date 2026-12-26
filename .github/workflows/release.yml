@@ -7,7 +7,21 @@ on:
 permissions:
   contents: read
 jobs:
+  checklist:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: github.event_name == 'push' && !contains(github.ref_name, '-')
+      - name: Require finished release checklist
+        if: github.event_name == 'push' && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release-checklist.sh verify "$GITHUB_SHA"
   build:
+    needs: checklist
     strategy:
       fail-fast: false
       matrix:
