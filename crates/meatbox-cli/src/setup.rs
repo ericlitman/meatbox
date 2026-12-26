@@ -43,11 +43,6 @@ pub enum Setup {
     Update {
         #[arg(long, help = "Path of the installed executable")]
         binary: PathBuf,
-        #[arg(
-            long,
-            help = "Replace it even if someone else set up this host's server"
-        )]
-        allow_unmanaged: bool,
     },
     Publisher {
         #[arg(long)]
@@ -180,10 +175,7 @@ impl Setup {
                 let _ = t3_grant::install(&state);
                 Ok(data)
             }
-            Self::Update {
-                binary,
-                allow_unmanaged,
-            } => update::run(client, &state, &binary, allow_unmanaged),
+            Self::Update { binary } => update::run(client, &state, &binary),
             Self::Publisher {
                 url,
                 account_id,

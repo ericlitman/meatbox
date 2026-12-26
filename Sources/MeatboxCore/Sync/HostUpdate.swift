@@ -18,17 +18,29 @@
             try? UserDefaults.standard.set(JSONEncoder().encode(self), forKey: Self.key(host))
         }
 
-        public static func installed(_ release: CLIRelease, on host: String) {
-            Self(checkedRelease: release.version).save(for: host)
-        }
-
         public func isDue(
-            appRelease: String, enrolledPublisher: Bool, probeForServer: Bool
+            appRelease: String, enrolledPublisher: Bool, probeForServer: Bool,
+            failure: HostUpdateFailure?, now: Date
         ) -> Bool {
+            if let failure {
+                return failure.retryAt <= now
+            }
             if checkedRelease == appRelease {
                 return false
             }
             return enrolledPublisher || probeForServer || checkedRelease != nil && !absent
+        }
+    }
+
+    public struct HostUpdateFailure: Sendable, Equatable {
+        public let programInUse: Bool
+        public let retryAt: Date
+        let wait: TimeInterval
+
+        public init(_ error: any Error, after previous: Self?, now: Date) {
+            programInUse = error as? T3Error == .programInUse
+            wait = previous.map { $0.wait * 2 } ?? 3600
+            retryAt = now.addingTimeInterval(wait)
         }
     }
 
@@ -95,11 +107,12 @@
             let setup = LinkedHostSetup(host: host, purpose: "update.\(release.version)",
                                         client: client)
             let result = try await setup.update(to: release, runner: runner)
-            HostUpdateRecord(checkedRelease: release.version,
-                             absent: result.outcome == .absent).save(for: host)
             if result.accountId == account.stringValue {
                 RemoteServerHosts[account] = host
             }
+            guard result.outcome != .unmanaged else { throw T3Error.programInUse }
+            HostUpdateRecord(checkedRelease: release.version,
+                             absent: result.outcome == .absent).save(for: host)
         }
     }
 #endif

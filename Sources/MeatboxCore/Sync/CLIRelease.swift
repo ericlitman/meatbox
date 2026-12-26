@@ -26,10 +26,9 @@
             )
         }
 
-        public func installCommand(allowUnmanaged: Bool = false) -> String {
+        public func installCommand() -> String {
             let digests = Self.platforms.map { "\($0)) sum=\(archives[$0] ?? "");;" }
                 .joined(separator: "\n")
-            let flag = allowUnmanaged ? " --allow-unmanaged" : ""
             return #"""
             sh -c '
             set -e
@@ -53,9 +52,16 @@
             echo "The Meatbox download does not match its checksum." >&2; exit 1; }
             test "$(tar -tzf "$tmp/archive")" = meatbox
             tar -xzf "$tmp/archive" -C "$tmp" meatbox
-            "$tmp/meatbox" setup update --binary "$bin/meatbox"\#(flag)
+            "$tmp/meatbox" setup update --binary "$bin/meatbox"
             '
             """#
+        }
+
+        public func installCommand(then command: String) -> String {
+            """
+            out=$(\(installCommand())) && \
+            case "$out" in *unmanaged*) printf '%s\\n' "$out";; *) \(command);; esac
+            """
         }
 
         @MainActor func updateCommand() -> String {

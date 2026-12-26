@@ -174,6 +174,8 @@ final class SetupSession {
             problem = "Allow full access in T3 Code on this Mac."
         case T3Error.foreignEntry:
             problem = "Check existing Meatbox settings in T3 Code before installing."
+        case T3Error.programInUse:
+            problem = "Another Meatbox server on this host uses the same program."
         case is T3Error:
             problem = "Open T3 Code on this Mac and try again."
         case let failure as PairingProblem:

@@ -37,6 +37,14 @@ extension MacWorkspace {
             throw PairingProblem.unreachable
         }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
+        if local != nil {
+            let outcome = try await updateLocalCLI()
+            if outcome == .updated || outcome == .current {
+                try? await Task.detached {
+                    try LocalInstallation.skill("install", binary: LocalInstallation.cliDestination)
+                }.value
+            }
+        }
         try Task.checkCancellation()
         if automatic, current != nil {
             return

@@ -60,12 +60,19 @@ extension SetupSession {
                 let runner = try HostProviders(modes).runner
                 try LinkedHostSetup.beginInstallation(on: host.id)
                 let setup = LinkedHostSetup(host: host.id, purpose: "inspect", client: client)
-                let command = SetupServerView.installer(release: .current) + " inspect"
-                let receipt = try await setup.launch(command, output: LinkedHostSetup.schema([
-                    "url": "string", "backend": "string",
-                    "visibility": "string", "reuse": "boolean",
-                ]), runner: runner)
+                let inspect = LinkedHostSetup.binary + " setup inspect"
+                let command = CLIRelease.current?.installCommand(then: inspect) ?? inspect
+                let fields = [
+                    "url": "string", "backend": "string", "visibility": "string",
+                    "reuse": "boolean", "outcome": "string", "release": "string",
+                    "accountId": "string",
+                ]
+                let schema = LinkedHostSetup.schema(fields, optional: Set(fields.keys))
+                let receipt = try await setup.launch(command, output: schema, runner: runner)
                 return try await setup.wait(receipt) { value in
+                    guard value["outcome"] != .string("unmanaged") else {
+                        throw T3Error.programInUse
+                    }
                     guard let thread = receipt.thread, let raw = value["url"]?.string,
                           let url = URL(string: raw), url.scheme == "https", url.host != nil,
                           value["backend"] == .string("http://127.0.0.1:7420"),
@@ -103,9 +110,6 @@ extension SetupSession {
             _ = try await claim.verify(installation: proposal.installation, key: key,
                                        endpoint: proposal.endpoint)
             RemoteServerHosts[claim.claim.accountId] = proposal.host
-            if let release = CLIRelease.current {
-                HostUpdateRecord.installed(release, on: proposal.host)
-            }
             var verified = proposal
             verified.enrollment = claim
             remote = verified

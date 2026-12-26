@@ -12,14 +12,222 @@ pub struct Unit {
     uid: u32,
 }
 
-pub enum Ownership {
-    Ours {
-        unit: Unit,
-        account_id: String,
-        key: String,
-    },
-    NotOurs,
-    None,
+pub struct ManagedUnit {
+    pub unit: Unit,
+    pub account_id: String,
+    pub key: String,
+}
+
+#[cfg(target_os = "macos")]
+const HOME_SERVICE_DIRS: &[&str] = &["Library/LaunchAgents"];
+#[cfg(target_os = "macos")]
+const HOST_SERVICE_DIRS: &[&str] = &["/Library/LaunchAgents", "/Library/LaunchDaemons"];
+#[cfg(not(target_os = "macos"))]
+const HOME_SERVICE_DIRS: &[&str] = &[".config/systemd/user", ".local/share/systemd/user"];
+#[cfg(not(target_os = "macos"))]
+const HOST_SERVICE_DIRS: &[&str] = &[
+    "/etc/systemd/user",
+    "/etc/systemd/system",
+    "/usr/local/lib/systemd/user",
+    "/usr/local/lib/systemd/system",
+];
+
+type FileId = (u64, u64);
+
+fn file_id(meta: &fs::Metadata) -> FileId {
+    (meta.dev(), meta.ino())
+}
+
+fn names_program(text: &str, exe: &Path) -> bool {
+    let (Some(path), Ok(program)) = (exe.to_str(), exe.metadata()) else {
+        return false;
+    };
+    let same_file = |word: &str| {
+        let path = Path::new(word.trim_start_matches(['-', '@', ':', '+', '!', '|']));
+        path.is_absolute()
+            && path
+                .metadata()
+                .is_ok_and(|meta| file_id(&meta) == file_id(&program))
+    };
+    let quoted = ['"', '\'', '<', '>', '\n'];
+    text.contains(path)
+        || text.split(quoted).any(same_file)
+        || text
+            .split(|c: char| c.is_whitespace() || c == '=' || quoted.contains(&c))
+            .any(same_file)
+}
+
+fn expand_home(text: &str, home: &str) -> String {
+    text.replace("%h", home)
+        .replace("${HOME}", home)
+        .replace("$HOME", home)
+        .split_inclusive(|c: char| c.is_whitespace() || "=\"'>-@:+!|".contains(c))
+        .map(|word| match word.strip_prefix("~/") {
+            Some(rest) => format!("{home}/{rest}"),
+            None => word.to_owned(),
+        })
+        .collect()
+}
+
+fn service_text(path: &Path) -> Result<String> {
+    let mut content = fs::read(path)?;
+    if cfg!(target_os = "macos") && content.starts_with(b"bplist00") {
+        let output = Command::new("/usr/bin/plutil")
+            .args(["-convert", "xml1", "-o", "-"])
+            .arg(path)
+            .output()?;
+        if !output.status.success() {
+            return Err("plutil could not read it".into());
+        }
+        content = output.stdout;
+    }
+    Ok(String::from_utf8_lossy(&content).into_owned())
+}
+
+fn service_file_names(
+    dir: &Path,
+    ours: Option<FileId>,
+    names: &dyn Fn(&str) -> bool,
+) -> Result<bool> {
+    let unreadable = |path: &Path, e: ServiceError| -> ServiceError {
+        format!("could not check the service file {}: {e}", path.display()).into()
+    };
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries.map_err(|e| unreadable(dir, e.into()))?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| unreadable(dir, e.into()))?;
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if service_file_names(&path, ours, names)? {
+                return Ok(true);
+            }
+            continue;
+        }
+        let meta = match path.metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            meta => meta.map_err(|e| unreadable(&path, e.into()))?,
+        };
+        if !meta.is_file() || ours == Some(file_id(&meta)) {
+            continue;
+        }
+        if names(&service_text(&path).map_err(|e| unreadable(&path, e))?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+struct Process {
+    command: String,
+    runs_program: Option<bool>,
+}
+
+impl Process {
+    fn is_foreign_server(
+        &self,
+        own_command: Option<&str>,
+        program: &str,
+        names: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let mut words = self.command.split_whitespace();
+        let hidden_program = self.runs_program.is_none() && words.clone().next() == Some(program);
+        words.any(|word| word == "serve")
+            && own_command != Some(&self.command)
+            && (self.runs_program == Some(true) || hidden_program || names(&self.command))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn processes(exe: &Path) -> Result<Vec<Process>> {
+    let users = Command::new("/usr/sbin/lsof")
+        .args(["-t", "-a", "-d", "txt", "--"])
+        .arg(exe)
+        .output()?;
+    let none = users.status.code() == Some(1) && users.stdout.is_empty() && users.stderr.is_empty();
+    let list = Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,uid=,args="])
+        .output()?;
+    if !users.status.success() && !none || !list.status.success() {
+        return Err("could not list the programs that run on this Mac".into());
+    }
+    let users = String::from_utf8(users.stdout)?;
+    let list = String::from_utf8_lossy(&list.stdout);
+    let rows: Vec<_> = list
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(' ')?;
+            let (uid, command) = rest.trim_start().split_once(' ')?;
+            Some((pid, uid, command.trim()))
+        })
+        .collect();
+    let own_pid = std::process::id().to_string();
+    let own_uid = rows
+        .iter()
+        .find(|(pid, ..)| *pid == own_pid)
+        .map(|(_, uid, _)| *uid);
+    Ok(rows
+        .iter()
+        .map(|(pid, uid, command)| {
+            let runs = users.lines().any(|user| user == *pid);
+            let readable = runs || own_uid == Some("0") || own_uid == Some(*uid);
+            Process {
+                command: (*command).to_owned(),
+                runs_program: readable.then_some(runs),
+            }
+        })
+        .collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn processes(exe: &Path) -> Result<Vec<Process>> {
+    let program = file_id(&exe.metadata()?);
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let dir = entry?.path();
+        let Ok(command) = fs::read(dir.join("cmdline")) else {
+            continue;
+        };
+        let command = String::from_utf8_lossy(&command).replace('\0', " ");
+        let runs_program = match dir.join("exe").metadata() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
+            meta => Some(meta.is_ok_and(|meta| file_id(&meta) == program)),
+        };
+        found.push(Process {
+            command: command.trim().to_owned(),
+            runs_program,
+        });
+    }
+    Ok(found)
+}
+
+pub fn used_by_foreign_server(
+    exe: &Path,
+    ours: Option<&Unit>,
+    own_command: Option<&str>,
+) -> Result<bool> {
+    let home = PathBuf::from(env::var_os("HOME").ok_or("missing HOME")?).canonicalize()?;
+    let home_text = home.to_str().ok_or("invalid HOME")?;
+    let in_service = |text: &str| names_program(&expand_home(text, home_text), exe);
+    let in_command = |text: &str| names_program(text, exe);
+    let ours = match ours {
+        Some(unit) => Some(file_id(&unit.path.metadata()?)),
+        None => None,
+    };
+    let dirs = HOME_SERVICE_DIRS.iter().map(|dir| home.join(dir));
+    for dir in dirs.chain(HOST_SERVICE_DIRS.iter().map(PathBuf::from)) {
+        if service_file_names(&dir, ours, &in_service)? {
+            return Ok(true);
+        }
+    }
+    let program = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid executable path")?;
+    Ok(processes(exe)?
+        .iter()
+        .any(|process| process.is_foreign_server(own_command, program, &in_command)))
 }
 
 fn unit_path(home: &Path) -> PathBuf {
@@ -109,23 +317,15 @@ WantedBy=default.target
         Ok(Self { path, content, uid })
     }
 
-    pub fn classify(state: &Path, exe: &Path) -> Result<Ownership> {
+    pub fn managed(state: &Path, exe: &Path) -> Result<Option<ManagedUnit>> {
         let home = PathBuf::from(env::var_os("HOME").ok_or("missing HOME")?);
         let uid = home.metadata()?.uid();
         let path = unit_path(&home);
         let meta = match path.symlink_metadata() {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let data = state.join("server/meatbox.sqlite3");
-                return Ok(if data.try_exists()? {
-                    Ownership::NotOurs
-                } else {
-                    Ownership::None
-                });
-            }
-            Err(e) => return Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            meta => meta?,
         };
-        let owned = || -> Option<Ownership> {
+        let managed = || -> Option<ManagedUnit> {
             if !meta.is_file() || meta.uid() != uid {
                 return None;
             }
@@ -147,7 +347,7 @@ WantedBy=default.target
             }
             let saved: Value =
                 serde_json::from_slice(&fs::read(state.join("remote.json")).ok()?).ok()?;
-            Some(Ownership::Ours {
+            Some(ManagedUnit {
                 account_id: saved["claim"]["accountId"].as_str()?.to_owned(),
                 key: saved["claim"]["publicKeyEd25519"].as_str()?.to_owned(),
                 unit: Self {
@@ -157,7 +357,7 @@ WantedBy=default.target
                 },
             })
         };
-        Ok(owned().unwrap_or(Ownership::NotOurs))
+        Ok(managed())
     }
 
     fn target(&self) -> String {
@@ -274,6 +474,42 @@ WantedBy=default.target
         } else {
             run("systemctl", &["--user", "is-active", "meatbox.service"])?;
             Ok("User service active. Requires an awake host and login unless lingering is enabled.")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_another_server_on_the_same_program_is_foreign() {
+        let own = "/bin/meatbox --state-dir /state serve --bind 127.0.0.1:7420";
+        for (command, runs_program, foreign) in [
+            (own, Some(true), false),
+            (
+                "/bin/meatbox --state-dir /other serve --bind 127.0.0.1:7420",
+                Some(true),
+                true,
+            ),
+            ("./tool serve --data-dir /other", Some(true), true),
+            ("/bin/sh /bin/meatbox serve", Some(false), true),
+            ("/opt/meatbox serve", Some(false), false),
+            ("/bin/meatbox wait req_1", Some(true), false),
+            ("meatbox serve", None, true),
+            ("meatbox serve", Some(false), false),
+            ("/opt/meatbox serve", None, false),
+        ] {
+            let process = Process {
+                command: command.into(),
+                runs_program,
+            };
+            let names = |text: &str| text.contains("/bin/meatbox");
+            assert_eq!(
+                process.is_foreign_server(Some(own), "meatbox", &names),
+                foreign,
+                "{command}"
+            );
         }
     }
 }

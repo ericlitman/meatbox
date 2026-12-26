@@ -29,7 +29,7 @@
                 outcomes: ["local": .configured, "a": .configured],
                 publishers: ["local": .enrolled, "a": .running], commands: [:],
                 cleanup: [], rule: rule, serverHost: "server", serverStatus: .connected,
-                serverCommand: nil
+                serverCommand: nil, updates: [:], localUpdateBlocked: false
             )
             #expect(health.summary == expected)
             #expect(health.attention.isEmpty)
@@ -47,7 +47,7 @@
                 names: ["local": "This Mac"], outcomes: ["local": .failed],
                 publishers: [:], commands: [:], cleanup: [], rule: .all(excluding: []),
                 serverHost: "meatbox.example.com", serverStatus: row.status,
-                serverCommand: command
+                serverCommand: command, updates: [:], localUpdateBlocked: false
             )
             let connected = row.status == .connected ? "Connected · " : ""
             #expect(health.summary == connected + "1 host · All projects")
@@ -68,7 +68,8 @@
                 ],
                 publishers: ["local": .enrolled, "a": .incomplete, "b": .unavailable(.restricted)],
                 commands: ["a": "manual"], cleanup: ["d"], rule: .all(excluding: []),
-                serverHost: "server", serverStatus: .connected, serverCommand: nil
+                serverHost: "server", serverStatus: .connected, serverCommand: nil,
+                updates: [:], localUpdateBlocked: false
             )
             #expect(health.attention == [
                 .init(id: "a", name: "Studio",
@@ -80,6 +81,30 @@
                 .init(id: "e", name: "Mini",
                       problem: "Registration blocked by an existing “meatbox” entry",
                       command: nil),
+            ])
+        }
+
+        @Test func updateRowsKeepTheHostCount() {
+            func failure(_ error: T3Error) -> HostUpdateFailure {
+                HostUpdateFailure(error, after: nil, now: .now)
+            }
+            let health = T3Health(
+                names: ["local": "This Mac", "a": "Studio", "b": "Laptop"],
+                outcomes: ["a": .failed], publishers: [:], commands: [:], cleanup: [],
+                rule: .all(excluding: []), serverHost: "server", serverStatus: .connected,
+                serverCommand: nil,
+                updates: ["a": failure(.denied), "b": failure(.programInUse),
+                          "c": failure(.denied)],
+                localUpdateBlocked: true
+            )
+            #expect(health.summary == "Connected · 3 hosts · All projects")
+            let blocked = "Update blocked by another Meatbox server"
+            #expect(health.attention == [
+                .init(id: "This Mac", name: "This Mac", problem: blocked, command: nil),
+                .init(id: "a", name: "Studio", problem: "Registration failed · Update failed",
+                      command: nil),
+                .init(id: "b", name: "Laptop", problem: blocked, command: nil),
+                .init(id: "c", name: "c", problem: "Update failed", command: nil),
             ])
         }
     }

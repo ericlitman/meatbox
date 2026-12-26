@@ -32,6 +32,8 @@ staged upload operation (0004). Do not apply SQL files by hand.
 After an app update, the Mac app updates a remote server that it set up. In that server's state
 directory, `server-backup` holds the executable and data from before the last update.
 `server-failed` holds the data of an update that did not start and was rolled back.
+Meatbox does not replace a program that another server runs or that a service file names. To let
+the update continue, stop that server and remove its service file, or give it its own copy.
 
 ## Back up and restore
 

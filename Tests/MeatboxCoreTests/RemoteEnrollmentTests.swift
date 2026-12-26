@@ -161,7 +161,7 @@ import Testing
         let bin: URL
         let release: CLIRelease
 
-        init(installed: Bool, corrupted: Bool = false) throws {
+        init(installed: Bool, corrupted: Bool = false, outcome: String = "updated") throws {
             bin = home.appending(path: ".local/share/meatbox/bin")
             try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
             func write(_ url: URL, _ script: String) throws {
@@ -177,7 +177,7 @@ import Testing
             try write(home.appending(path: "meatbox"), """
             #!/bin/sh
             printf '%s\\n' "$@" >> "$HOME/arguments"
-            if [ "$2" = update ]; then cp "$0" "$4"; echo '{"outcome":"updated"}'; fi
+            if [ "$2" = update ]; then cp "$0" "$4"; echo '{"outcome":"\(outcome)"}'; fi
             """)
             let tar = Process()
             tar.executableURL = URL(filePath: "/usr/bin/tar")
@@ -266,9 +266,21 @@ import Testing
         defer { try? FileManager.default.removeItem(at: host.home) }
         #expect(try host.run(host.release.updateCommand()).output
             == #"{"outcome":"updated"}"# + "\n")
-        #expect(host.read("arguments")?.contains("--allow-unmanaged") == false)
-        #expect(try host.run(host.release.installCommand(allowUnmanaged: true)).status == 0)
-        #expect(host.read("arguments")?.hasSuffix("--allow-unmanaged\n") == true)
+    }
+
+    @MainActor @Test(arguments: [
+        ("updated", false, true, "next\n"),
+        ("unmanaged", false, true, #"{"outcome":"unmanaged"}"# + "\n"),
+        ("updated", true, false, ""),
+    ])
+    func installCommandContinuesUnlessTheProgramIsInUse(
+        outcome: String, corrupted: Bool, succeeds: Bool, output: String
+    ) throws {
+        let host = try ReleaseHost(installed: true, corrupted: corrupted, outcome: outcome)
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let result = try host.run(host.release.installCommand(then: "echo next"))
+        #expect((result.status == 0) == succeeds)
+        #expect(result.output == output)
     }
 
     @Test func releaseNeedsAVersionAndEveryChecksum() {

@@ -46,7 +46,9 @@ final class MacT3Integration {
     var publisherObservers: [String: Task<Void, Never>] = [:]
     var publisherStatus: [String: PublisherStatus] = [:]
     var hostUpdates: [String: Task<Void, Never>] = [:]
-    var failedHostUpdates: Set<String> = []
+    var hostUpdateScope = UUID()
+    var failedHostUpdates: [String: HostUpdateFailure] = [:]
+    var localUpdateBlocked = false
     var manualCommands: [String: String] = [:]
     var outcomes: [String: InstallationOutcome] = [:]
     var projectRule = T3Selection.all(excluding: [])
@@ -57,7 +59,8 @@ final class MacT3Integration {
         T3Health(names: hostNames, outcomes: outcomes, publishers: publisherStatus,
                  commands: manualCommands, cleanup: state == .pending ? pending : [],
                  rule: projectRule, serverHost: serverHost, serverStatus: server,
-                 serverCommand: serverCommand)
+                 serverCommand: serverCommand, updates: failedHostUpdates,
+                 localUpdateBlocked: localUpdateBlocked)
     }
 
     func destination(
@@ -94,6 +97,7 @@ final class MacT3Integration {
 
     func cancel() {
         stopPublisherObservers()
+        stopHostUpdates()
         task?.cancel()
         server = nil
     }
@@ -101,6 +105,7 @@ final class MacT3Integration {
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
         if action == .uninstall {
             stopPublisherObservers()
+            stopHostUpdates()
         }
         let prior = task
         guard prior == nil || action == .uninstall else { return }
@@ -327,7 +332,19 @@ extension MacWorkspace {
     func updateT3(_ action: MacT3Integration.Action) async {
         guard !preview, !switching, setup.step != .installing else { return }
         await t3Integration.perform(action, owner: transport, root: root)
-        guard action == .refresh, !setup.busy, let current else { return }
+        guard action == .refresh else { return }
+        if hostUpdateLoop == nil {
+            hostUpdateLoop = Task { [weak self] in
+                while await (try? Task.sleep(for: .seconds(3600))) != nil {
+                    await self?.updateLinkedHosts()
+                }
+            }
+        }
+        await updateLinkedHosts()
+    }
+
+    private func updateLinkedHosts() async {
+        guard !switching, !setup.busy, let current else { return }
         await t3Integration.updateLinkedHosts(for: current)
     }
 }
