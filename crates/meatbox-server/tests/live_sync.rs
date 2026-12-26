@@ -1,3 +1,5 @@
+#[path = "support/push.rs"]
+mod push;
 mod support;
 
 use axum::http::StatusCode;
@@ -38,38 +40,14 @@ impl PushProvider for Provider {
 }
 
 async fn registered() -> (Inbox, Arc<Provider>, mpsc::UnboundedReceiver<String>) {
-    let dir = tempfile::tempdir().unwrap();
     let (sent, receiver) = mpsc::unbounded_channel();
     let provider = Arc::new(Provider {
         sent,
         release: Notify::new(),
     });
-    let service = Service::open_with_push_provider(
-        dir.path().into(),
-        "https://inbox.example".into(),
-        true,
-        Webhooks::PublicOnly,
-        provider.clone(),
-    )
-    .await
-    .unwrap();
-    let owner = Client {
-        router: service.router(),
-        token: service.bootstrap_token.clone().unwrap(),
-    };
-    owner
-        .call("POST", "/projects", json!({"slug":"demo"}), 201)
-        .await;
-    owner.register("macos", "aa").await;
-    (
-        Inbox {
-            service,
-            owner,
-            dir,
-        },
-        provider,
-        receiver,
-    )
+    let inbox = Inbox::with_push_provider(provider.clone()).await;
+    inbox.owner.register("macos", "aa").await;
+    (inbox, provider, receiver)
 }
 
 impl Client {
@@ -82,22 +60,6 @@ impl Client {
             204,
         )
         .await;
-    }
-
-    async fn issue(&self, kind: &str) -> Self {
-        let row = self
-            .call(
-                "POST",
-                "/credentials",
-                json!({"credentialKind":kind,
-            "allowAllProjects":true,"label":"device","allowedOperations":["*"]}),
-                201,
-            )
-            .await;
-        Self {
-            router: self.router.clone(),
-            token: row["token"].as_str().unwrap().into(),
-        }
     }
 
     async fn wait(&self, id: &str, cursor: u64, seen: u64, seconds: u64) -> Value {
@@ -140,7 +102,7 @@ fn deadlines(inbox: &Inbox) -> Vec<i64> {
 #[tokio::test]
 async fn only_owners_can_wait_handle_or_release() {
     let inbox = Inbox::open().await;
-    let publisher = inbox.owner.issue("publisher").await;
+    let publisher = inbox.owner.issue("publisher").await.0;
     let wait = json!({"connectionId":"a","cursor":0,"seenSeq":0,"waitSeconds":0});
     publisher.call("POST", WAIT, wait.clone(), 403).await;
     publisher
@@ -164,16 +126,25 @@ async fn parked_wait_wakes_on_publish_without_a_push_registration() {
     let client = owner.clone();
     let parked = tokio::spawn(async move { client.wait("mac", cursor, cursor, 25).await });
     let conn = db(&inbox);
-    while !conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM live_sync_connections)",
-            [],
-            |row| row.get::<_, bool>(0),
+    timeout(Duration::from_secs(5), async {
+        while !conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM live_sync_connections)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "no parked wait was recorded; parked.is_finished() = {}",
+            parked.is_finished()
         )
-        .unwrap()
-    {
-        tokio::task::yield_now().await;
-    }
+    });
     let rid = owner.create().await;
     let rows = timeout(Duration::from_secs(5), parked)
         .await
@@ -277,6 +248,7 @@ async fn dispatch_wakes_without_writes_even_during_an_unrelated_send() {
     owner
         .issue("owner_device")
         .await
+        .0
         .register("ios", "bb")
         .await;
     owner.wait("mac", 0, 0, 0).await;

@@ -686,10 +686,10 @@ impl Files {
             if html && !html_source {
                 let mut html_copy = files.copies.last().unwrap().try_clone()?;
                 html_copy.rewind()?;
-                let mut source = String::new();
-                html_copy.read_to_string(&mut source)?;
+                let mut source = Vec::new();
+                html_copy.read_to_end(&mut source)?;
                 let report = inspect_html_brief(
-                    &source,
+                    &String::from_utf8_lossy(&source),
                     index,
                     fields
                         .get("label")
