@@ -58,16 +58,22 @@ extension MacT3Integration {
                 .filter { $0.value["access"] == .string("full-access") }.keys
                 .filter { $0 != client.server.environmentId }
         }
-        for host in hosts ?? [] where hostUpdates[host] == nil {
+        guard let hosts else { return }
+        failedHostUpdates.formIntersection(hosts)
+        for host in hosts where hostUpdates[host] == nil && !failedHostUpdates.contains(host) {
             let status = publisherStatus[host]
             guard status != .running, HostUpdateRecord.saved(for: host).isDue(
                 appRelease: release.version, enrolledPublisher: status == .enrolled,
-                probeForServer: probeForServer, now: .now
+                probeForServer: probeForServer
             ) else { continue }
             hostUpdates[host] = Task {
                 try? await connected { client in
-                    await LinkedHostSetup.update(host, to: release, account: account.id,
-                                                 client: client)
+                    do {
+                        try await LinkedHostSetup.update(host, to: release, account: account.id,
+                                                         client: client)
+                    } catch {
+                        failedHostUpdates.insert(host)
+                    }
                 }
                 hostUpdates[host] = nil
             }

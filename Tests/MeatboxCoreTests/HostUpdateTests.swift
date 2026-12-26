@@ -22,17 +22,12 @@
         (HostUpdateRecord(checkedRelease: "0.2.0", absent: true), false, false, false),
         (HostUpdateRecord(checkedRelease: "0.2.0", absent: true), true, false, true),
         (HostUpdateRecord(checkedRelease: "0.2.0", absent: true), false, true, true),
-        (HostUpdateRecord(lastFailureAt: Date(timeIntervalSince1970: 1)), true, true, false),
-        (HostUpdateRecord(checkedRelease: "0.2.0", lastFailureAt: Date(timeIntervalSince1970: 1)),
-         true, false, false),
-        (HostUpdateRecord(lastFailureAt: Date(timeIntervalSince1970: -86400)), true, false, true),
     ])
     func hostUpdateIsDue(
         record: HostUpdateRecord, enrolled: Bool, probe: Bool, expected: Bool
     ) {
         #expect(record.isDue(appRelease: "0.3.0", enrolledPublisher: enrolled,
-                             probeForServer: probe, now: Date(timeIntervalSince1970: 2))
-                == expected)
+                             probeForServer: probe) == expected)
     }
 
     extension LinkedHostSetupTests {
@@ -74,36 +69,29 @@
             #expect(UserDefaults.standard.data(forKey: "setup.update.0.3.0.\(host)") == nil)
         }
 
-        @Test func failedHostWaitsThenRetriesWithoutBlockingAnother() async throws {
+        @Test func failedHostIsNotRecordedAndDoesNotBlockAnother() async throws {
             defer { withExtendedLifetime(server) {} }
             let release = CLIRelease.synthetic("0.3.0")
             let account = try AccountId("acct_\(host)")
             defer { forgetUpdates([host, "probe"], account) }
-            func due(after hours: Double, on host: String) -> Bool {
-                HostUpdateRecord.saved(for: host)
-                    .isDue(appRelease: "0.3.0", enrolledPublisher: true, probeForServer: false,
-                           now: .now + hours * 3600)
+            func update(_ host: String) async throws {
+                try await LinkedHostSetup.update(host, to: release, account: account,
+                                                 client: client(url))
             }
             reply("current", "0.3.0", account)
-            async let refused: Void = LinkedHostSetup.update("probe", to: release, account: account,
-                                                             client: client(url))
-            async let sibling: Void = LinkedHostSetup.update(host, to: release, account: account,
-                                                             client: client(url))
-            _ = try await (refused, sibling)
+            let refused = Task { try await update("probe") }
+            try await update(host)
+            await #expect(throws: T3Error.denied) { try await refused.value }
             #expect(HostUpdateRecord.saved(for: host) == HostUpdateRecord(checkedRelease: "0.3.0"))
-            #expect(!due(after: 23, on: "probe"))
-            #expect(due(after: 25, on: "probe"))
+            #expect(HostUpdateRecord.saved(for: "probe") == HostUpdateRecord())
 
             forgetUpdates([host], account)
             reply("updated", "0.2.0", account)
-            try await LinkedHostSetup.update(host, to: release, account: account,
-                                             client: client(url))
-            #expect(!due(after: 0, on: host))
-            #expect(due(after: 25, on: host))
+            await #expect(throws: T3Error.mismatch) { try await update(host) }
+            #expect(HostUpdateRecord.saved(for: host) == HostUpdateRecord())
             #expect(RemoteServerHosts[account] == nil)
             reply("updated", "0.3.0", account)
-            try await LinkedHostSetup.update(host, to: release, account: account,
-                                             client: client(url))
+            try await update(host)
             #expect(HostUpdateRecord.saved(for: host) == HostUpdateRecord(checkedRelease: "0.3.0"))
             let requests = peer.withLock { $0.launches.map { $0["clientRequestId"] } }
             #expect(Set(requests).count == 3)

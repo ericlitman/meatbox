@@ -46,6 +46,7 @@ final class MacT3Integration {
     var publisherObservers: [String: Task<Void, Never>] = [:]
     var publisherStatus: [String: PublisherStatus] = [:]
     var hostUpdates: [String: Task<Void, Never>] = [:]
+    var failedHostUpdates: Set<String> = []
     var manualCommands: [String: String] = [:]
     var outcomes: [String: InstallationOutcome] = [:]
     var projectRule = T3Selection.all(excluding: [])

@@ -4,7 +4,6 @@
     public struct HostUpdateRecord: Codable, Sendable, Equatable {
         var checkedRelease: String?
         var absent = false
-        var lastFailureAt: Date?
 
         private static func key(_ host: String) -> String {
             "hostUpdate.\(host)"
@@ -24,12 +23,9 @@
         }
 
         public func isDue(
-            appRelease: String, enrolledPublisher: Bool, probeForServer: Bool, now: Date
+            appRelease: String, enrolledPublisher: Bool, probeForServer: Bool
         ) -> Bool {
             if checkedRelease == appRelease {
-                return false
-            }
-            if let lastFailureAt, now.timeIntervalSince(lastFailureAt) < 24 * 60 * 60 {
                 return false
             }
             return enrolledPublisher || probeForServer || checkedRelease != nil && !absent
@@ -92,24 +88,17 @@
 
         public static func update(
             _ host: String, to release: CLIRelease, account: AccountId, client: T3MCPClient
-        ) async {
-            do {
-                let modes = try await client.call("orchestrator_capabilities",
-                                                  ["environmentId": .string(host)])
-                guard let runner = try HostProviders(modes).runner else { throw T3Error.absent }
-                let setup = LinkedHostSetup(host: host, purpose: "update.\(release.version)",
-                                            client: client)
-                let result = try await setup.update(to: release, runner: runner)
-                HostUpdateRecord(checkedRelease: release.version,
-                                 absent: result.outcome == .absent).save(for: host)
-                if result.accountId == account.stringValue {
-                    RemoteServerHosts[account] = host
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                var record = HostUpdateRecord.saved(for: host)
-                record.lastFailureAt = .now
-                record.save(for: host)
+        ) async throws {
+            let modes = try await client.call("orchestrator_capabilities",
+                                              ["environmentId": .string(host)])
+            guard let runner = try HostProviders(modes).runner else { throw T3Error.absent }
+            let setup = LinkedHostSetup(host: host, purpose: "update.\(release.version)",
+                                        client: client)
+            let result = try await setup.update(to: release, runner: runner)
+            HostUpdateRecord(checkedRelease: release.version,
+                             absent: result.outcome == .absent).save(for: host)
+            if result.accountId == account.stringValue {
+                RemoteServerHosts[account] = host
             }
         }
     }
