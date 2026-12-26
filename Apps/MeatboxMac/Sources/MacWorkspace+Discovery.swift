@@ -40,9 +40,9 @@ extension MacWorkspace {
         if local != nil {
             let outcome = try await updateLocalCLI()
             if outcome == .updated || outcome == .current {
-                try? await Task.detached {
-                    try LocalInstallation.skill("install", binary: LocalInstallation.cliDestination)
-                }.value
+                try? await LocalInstallation.skill(
+                    "install", binary: LocalInstallation.cliDestination
+                )
             }
         }
         try Task.checkCancellation()
