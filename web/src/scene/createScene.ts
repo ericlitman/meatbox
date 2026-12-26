@@ -271,5 +271,5 @@ export function createScene(
       start()
     })
   } else start()
-  return { scene, camera: pov.camera, worker, props, desk, render, shove: quake.shove }
+  return { render, shove: quake.shove }
 }
