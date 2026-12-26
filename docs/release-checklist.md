@@ -1,7 +1,8 @@
 # Release checklist
 
-Run these five items once per release, on the candidate's exact commit and its signed builds. The
-release workflows refuse a final `v*` tag until the commit has a finished result for each item.
+Run these five items once per release, on the candidate's exact commit and its signed builds. Only
+the Mac random smoke test uses an unsigned build of that commit. The release workflows refuse a
+final `v*` tag until the commit has a finished result for each item.
 
 | Item | Checks |
 | --- | --- |
@@ -185,11 +186,23 @@ Quit Meatbox.
 
 ## Mac random smoke test
 
-Test the signed candidate app. `scripts/smoke-main.sh` builds an unsigned `origin/main`, so do not
-use it here. With `APP` set to `Meatbox.app` from the candidate's `Meatbox.dmg` and a checkout of
-the candidate commit:
+Test an unsigned build of the candidate commit. The signed app's service keeps running after the app
+quits, and the harness fails while any Meatbox process remains. `scripts/smoke-main.sh` builds
+`origin/main`, so do not use it here.
+
+1. On the disposable account, open the signed app and choose **Settings → Advanced → Local Service →
+   Stop**. Quit Meatbox and clear only that account's
+   [Meatbox state](../.claude/skills/verify-meatbox/features/setup-and-discovery.md#gotchas).
+2. In a throwaway worktree at the candidate commit, build the app and run the test.
 
 ```sh
+DERIVED=$(mktemp -d "${TMPDIR:-/tmp}/meatbox-release.XXXXXXXX")
+APP="$DERIVED/Build/Products/Debug/Meatbox.app"
+cargo build --release -p meatbox-cli
+xcodebuild -quiet -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
+  -destination 'platform=macOS' -derivedDataPath "$DERIVED" \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+  PROVISIONING_PROFILE_SPECIFIER="" MEATBOX_BUNDLE_PREFIX=com.meatbox build
 REMOTE_DIR="/tmp/meatbox-release-${SHA:0:7}-$(date -u '+%Y%m%dT%H%M%SZ')"
 rsync -a "$APP" scripts fixtures "<test-host>:$REMOTE_DIR/"
 test-mac-run <test-host> "release-${SHA:0:7}" -- /bin/bash -c '
@@ -207,8 +220,7 @@ test-mac-run <test-host> "release-${SHA:0:7}" -- /bin/bash -c '
 ```
 
 A pass needs exit 0. The [`verify-meatbox` skill](../.claude/skills/verify-meatbox/SKILL.md#drive-the-local-service)
-defines the pass criteria and the rules for the disposable account. If the signed build cannot run
-under the harness, say so in the note.
+defines the pass criteria and the rules for the disposable account.
 
 ## What changed
 
