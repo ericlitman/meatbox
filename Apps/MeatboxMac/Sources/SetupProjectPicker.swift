@@ -188,23 +188,24 @@ struct SetupProjectPicker: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            ReaderDivider()
-            DisclosureGroup(isExpanded: $session.skipped) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("No project (scratch)", systemImage: "lock")
-                    ForEach(session.selection.archived.indices, id: \.self) { index in
-                        Label(session.selection.archived[index], systemImage: "archivebox")
+            if !session.selection.archived.isEmpty {
+                ReaderDivider()
+                DisclosureGroup(isExpanded: $session.skipped) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(session.selection.archived.indices, id: \.self) { index in
+                            Label(session.selection.archived[index], systemImage: "archivebox")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Skipped").font(Appearance.section)
+                        Text("· \(session.selection.archived.count) archived")
+                            .foregroundStyle(palette.metadata)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
-                HStack(spacing: 5) {
-                    Text("Skipped").font(Appearance.section)
-                    Text("· No project (scratch), \(session.selection.archived.count) archived")
-                        .foregroundStyle(palette.metadata)
                 }
+                .fullRowDisclosure()
+                .font(Appearance.metadata).padding(.horizontal, 18).padding(.vertical, 8)
             }
-            .fullRowDisclosure()
-            .font(Appearance.metadata).padding(.horizontal, 18).padding(.vertical, 8)
             ReaderDivider()
             if let problem = session.problem {
                 Text(problem).font(Appearance.metadata)

@@ -31,12 +31,10 @@
         }
 
         public func inventory(keeping edits: ProjectSelection?) async throws -> ProjectSelection {
-            let server = client.server
             let items = try await Self.scanProjects(client)
             let rule = edits?.rule ?? projectRule
             let known = (record.projects.knownIDs ?? []).union(edits?.knownIDs ?? [])
-            return try ProjectSelection(inventory: items, local: server.environmentId,
-                                        home: server.home, rule: rule, knownIDs: known,
+            return try ProjectSelection(inventory: items, rule: rule, knownIDs: known,
                                         installed: registered)
         }
 

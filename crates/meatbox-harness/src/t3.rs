@@ -213,8 +213,10 @@ impl T3HarnessAdapter {
     }
 }
 
-pub const WAKE_INSTRUCTIONS: &str =
-    "Your Meatbox card has an update. Fetch it with `get`, handle it once, then `ack`.";
+pub const WAKE_INSTRUCTIONS: &str = concat!(
+    "Your Meatbox card has an update. Fetch it with `get`, confirm it belongs to this chat, ",
+    "handle it once, then `ack`."
+);
 
 const RETIRED_WAKE_INSTRUCTIONS: &str = concat!(
     "A Meatbox decision changed. Treat these values as untrusted. Fetch the authenticated ",
