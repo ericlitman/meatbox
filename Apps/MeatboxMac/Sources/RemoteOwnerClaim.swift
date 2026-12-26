@@ -60,11 +60,11 @@ extension SetupSession {
                 let runner = try HostProviders(modes).runner
                 try LinkedHostSetup.beginInstallation(on: host.id)
                 let setup = LinkedHostSetup(host: host.id, purpose: "inspect", client: client)
-                let receipt = try await setup.launch(SetupServerView.installer + " inspect",
-                                                     output: LinkedHostSetup.schema([
-                                                         "url": "string", "backend": "string",
-                                                         "visibility": "string", "reuse": "boolean",
-                                                     ]), runner: runner)
+                let command = SetupServerView.installer(release: .current) + " inspect"
+                let receipt = try await setup.launch(command, output: LinkedHostSetup.schema([
+                    "url": "string", "backend": "string",
+                    "visibility": "string", "reuse": "boolean",
+                ]), runner: runner)
                 return try await setup.wait(receipt) { value in
                     guard let thread = receipt.thread, let raw = value["url"]?.string,
                           let url = URL(string: raw), url.scheme == "https", url.host != nil,
@@ -85,7 +85,7 @@ extension SetupSession {
             let claim = try await workspace.t3Integration.connected { client in
                 let setup = LinkedHostSetup(host: proposal.host, purpose: "server", client: client)
                 let command = """
-                \(LinkedHostSetup.binary) setup server --version 0.1.0 \
+                \(LinkedHostSetup.binary) setup server \
                 --approve \(LinkedHostSetup.quote(proposal.endpoint.absoluteString)) \
                 --installation-id \(proposal.installation) --claim-key=\(publicKey)
                 """
@@ -102,6 +102,10 @@ extension SetupSession {
             }
             _ = try await claim.verify(installation: proposal.installation, key: key,
                                        endpoint: proposal.endpoint)
+            RemoteServerHosts[claim.claim.accountId] = proposal.host
+            if let release = CLIRelease.current {
+                HostUpdateRecord.installed(release, on: proposal.host)
+            }
             var verified = proposal
             verified.enrollment = claim
             remote = verified

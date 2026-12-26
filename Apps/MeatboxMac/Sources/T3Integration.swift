@@ -45,6 +45,7 @@ final class MacT3Integration {
 
     var publisherObservers: [String: Task<Void, Never>] = [:]
     var publisherStatus: [String: PublisherStatus] = [:]
+    var hostUpdates: [String: Task<Void, Never>] = [:]
     var manualCommands: [String: String] = [:]
     var outcomes: [String: InstallationOutcome] = [:]
     var projectRule = T3Selection.all(excluding: [])
@@ -325,5 +326,7 @@ extension MacWorkspace {
     func updateT3(_ action: MacT3Integration.Action) async {
         guard !preview, !switching, setup.step != .installing else { return }
         await t3Integration.perform(action, owner: transport, root: root)
+        guard action == .refresh, !setup.busy, let current else { return }
+        await t3Integration.updateLinkedHosts(for: current)
     }
 }

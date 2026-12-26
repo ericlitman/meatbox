@@ -6,12 +6,11 @@
     import Testing
 
     @MainActor struct LinkedHostSetupTests {
-        private let peer = OSAllocatedUnfairLock(initialState: LinkedHostPeer())
-        private let host = UUID().uuidString
+        let peer = OSAllocatedUnfairLock(initialState: LinkedHostPeer())
+        let host = UUID().uuidString
         private let root = testDirectory()
-
-        private let server: RoutingServer
-        private let url: URL
+        let server: RoutingServer
+        let url: URL
 
         init() async throws {
             server = try RoutingServer { [peer] line, data in
@@ -20,7 +19,7 @@
             url = try await server.start()
         }
 
-        private func client(_ endpoint: URL) throws -> T3MCPClient {
+        func client(_ endpoint: URL) throws -> T3MCPClient {
             let server = T3Server(environmentId: "local", endpoint: endpoint.appending(path: "mcp"),
                                   home: root)
             let grant = T3Grant(
@@ -118,7 +117,8 @@
             let scope = PublisherScope(allowAllProjects: false, projectIds: ["project"])
             return try await setup.startPublisher(scope: scope, command: { grant in
                 LinkedHostSetup.publisherCommand(url: "https://example.invalid", accountId: "demo",
-                                                 key: "key", environment: host, grant: grant)
+                                                 key: "key", environment: host, grant: grant,
+                                                 release: .synthetic("0.3.0"))
             }, runner: runner, owner: owner)
         }
 
@@ -146,7 +146,7 @@
             #expect(!message.contains("t3_submit_output"))
             #expect(!message.contains("approval"))
             #expect(!message.contains("comparison code"))
-            #expect(message.contains(LinkedHostSetup.pinnedInstall))
+            #expect(message.contains(CLIRelease.synthetic("0.3.0").installCommand()))
             #expect(message.contains("--grant='grant.synthetic'"))
             let grant = JSONValue.object([
                 "environmentId": .string(host), "allowAllProjects": .bool(false),

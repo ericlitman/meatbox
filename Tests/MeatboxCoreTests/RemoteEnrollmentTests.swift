@@ -156,129 +156,133 @@ import Testing
         }
     }
 
-    @MainActor @Test(arguments: [true, false])
-    func publisherCommandKeepsCompatibleBinary(installed: Bool) throws {
+    struct ReleaseHost {
         let home = testDirectory()
-        let bin = home.appending(path: ".local/share/meatbox/bin")
-        let files = FileManager.default
-        try files.createDirectory(at: bin, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: home) }
-        func stub(_ name: String, _ script: String) throws {
-            let url = bin.appending(path: name)
-            try ("#!/bin/sh\n" + script).write(to: url, atomically: true, encoding: .utf8)
-            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        }
-        try stub("curl", #": > "$HOME/download"; exit 41"#)
-        if installed {
-            try stub("meatbox", """
-            if [ "$*" = "setup publisher --help" ]; then exit 0; fi
-            printf '%s\\n' "$@" > "$HOME/arguments"
-            """)
-        }
-        let url = "https://example.invalid/host's path"
-        let account = "account $HOME"
-        let key = "-key 'value'"
-        let host = "host; exit"
-        let command = LinkedHostSetup.publisherCommand(url: url, accountId: account,
-                                                       key: key, environment: host)
-        let shell = Process()
-        shell.executableURL = URL(filePath: "/bin/sh")
-        shell.arguments = ["-c", command]
-        shell.environment = ["HOME": home.path, "PATH": "\(bin.path):/usr/bin:/bin",
-                             "TMPDIR": home.path]
-        try shell.run()
-        shell.waitUntilExit()
-        #expect(shell.terminationStatus == (installed ? 0 : 41))
-        #expect(files.fileExists(atPath: home.appending(path: "download").path) == !installed)
-        let output = home.appending(path: "arguments")
-        if installed {
-            let arguments = try String(contentsOf: output, encoding: .utf8)
-            #expect(arguments.components(separatedBy: "\n") == [
-                "setup", "publisher", "--url", url, "--account-id", account,
-                "--key=\(key)", "--environment-id", host, "",
-            ])
-        } else {
-            #expect(!files.fileExists(atPath: output.path))
-        }
-    }
+        let bin: URL
+        let release: CLIRelease
 
-    enum PublisherCLI: String, Sendable {
-        case lacking = "Usage: meatbox setup publisher"
-        case granted = "      --grant <GRANT>"
-
-        var script: String {
-            """
-            #!/bin/sh
-            if [ "$*" = "setup publisher --help" ]; then echo '\(rawValue)'; exit 0; fi
-            printf '%s\\n' "$@" > "$HOME/arguments"
-            """
-        }
-
-        static func host(installed: Self?, release: Self, home: URL) throws -> URL {
-            let bin = home.appending(path: ".local/share/meatbox/bin")
-            let files = FileManager.default
-            try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        init(installed: Bool, corrupted: Bool = false) throws {
+            bin = home.appending(path: ".local/share/meatbox/bin")
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
             func write(_ url: URL, _ script: String) throws {
                 try script.write(to: url, atomically: true, encoding: .utf8)
-                try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                      ofItemAtPath: url.path)
             }
             try write(bin.appending(path: "curl"), """
             #!/bin/sh
             printf '%s' "$4" > "$HOME/download"
-            cp "$HOME/installer" "$3"
+            cp "$HOME/archive" "$3"
             """)
-            try write(bin.appending(path: "sha256sum"), """
+            try write(home.appending(path: "meatbox"), """
             #!/bin/sh
-            echo "6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1  $1"
+            printf '%s\\n' "$@" >> "$HOME/arguments"
+            if [ "$2" = update ]; then cp "$0" "$4"; echo '{"outcome":"updated"}'; fi
             """)
-            try write(home.appending(path: "installer"), """
-            printf '%s\\n' "$@" > "$HOME/install"
-            cp "$HOME/release" "$4/meatbox"
-            """)
-            try write(home.appending(path: "release"), release.script)
-            if let installed {
-                try write(bin.appending(path: "meatbox"), installed.script)
+            let tar = Process()
+            tar.executableURL = URL(filePath: "/usr/bin/tar")
+            tar.arguments = ["-czf", home.appending(path: "archive").path, "-C", home.path,
+                             "meatbox"]
+            try tar.run()
+            tar.waitUntilExit()
+            if installed {
+                try write(bin.appending(path: "meatbox"), "installed")
             }
-            return bin
+            let archive = try Data(contentsOf: home.appending(path: "archive"))
+            let digest = SHA256.hash(data: corrupted ? Data() : archive).hex
+            release = .synthetic("0.3.0-pre.1", digest: digest)
         }
-    }
 
-    @MainActor @Test(arguments: [
-        (nil, .granted), (.lacking, .granted), (.granted, .lacking), (.lacking, .lacking),
-    ] as [(PublisherCLI?, PublisherCLI)])
-    func grantedPublisherInstallsPinnedRelease(
-        installed: PublisherCLI?, release: PublisherCLI
-    ) throws {
-        let home = testDirectory()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let bin = try PublisherCLI.host(installed: installed, release: release, home: home)
-        let shell = Process()
-        shell.executableURL = URL(filePath: "/bin/sh")
-        shell.arguments = ["-c", LinkedHostSetup.publisherCommand(
-            url: "https://example.invalid", accountId: "account", key: "key",
-            environment: "host", grant: "grant 'value'"
-        )]
-        shell.environment = ["HOME": home.path, "PATH": "\(bin.path):/usr/bin:/bin",
-                             "TMPDIR": home.path]
-        try shell.run()
-        shell.waitUntilExit()
-        let upgraded = installed != .granted
-        let ready = upgraded ? release : installed
-        #expect(shell.terminationStatus == (ready == .granted ? 0 : 1))
+        func run(_ command: String) throws -> (status: Int32, output: String) {
+            let shell = Process()
+            let output = Pipe()
+            shell.executableURL = URL(filePath: "/bin/sh")
+            shell.arguments = ["-c", command]
+            shell.environment = ["HOME": home.path, "PATH": "\(bin.path):/usr/bin:/bin"]
+            shell.standardOutput = output
+            try shell.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            shell.waitUntilExit()
+            return (shell.terminationStatus, String(bytes: data, encoding: .utf8) ?? "")
+        }
+
         func read(_ name: String) -> String? {
             try? String(contentsOf: home.appending(path: name), encoding: .utf8)
         }
-        if upgraded {
-            #expect(read("download") == "https://raw.githubusercontent.com/ericlitman/meatbox/"
-                + "37f4846268ae3c568947304fbd31f4c88902ce81/scripts/install.sh")
-            #expect(read("install") == "--version\nv0.1.2\n--install-dir\n\(bin.path)\n")
-        } else {
-            #expect(read("download") == nil)
+
+        var binary: String? {
+            read(".local/share/meatbox/bin/meatbox")
         }
-        let arguments = [
-            "setup", "publisher", "--url", "https://example.invalid", "--account-id", "account",
-            "--key=key", "--environment-id", "host", "--grant=grant 'value'", "",
-        ]
-        #expect(read("arguments") == (ready == .granted ? arguments.joined(separator: "\n") : nil))
+
+        var leftovers: [String] {
+            get throws {
+                try FileManager.default.contentsOfDirectory(atPath: bin.path)
+                    .filter { $0.hasPrefix(".") }
+            }
+        }
+    }
+
+    @MainActor @Test(arguments: [true, false], [true, false])
+    func publisherCommandInstallsTheVerifiedRelease(installed: Bool, corrupted: Bool) throws {
+        let host = try ReleaseHost(installed: installed, corrupted: corrupted)
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let url = "https://example.invalid/host's path"
+        let account = "account $HOME"
+        let key = "-key 'value'"
+        let environment = "host; exit"
+        let result = try host.run(LinkedHostSetup.publisherCommand(
+            url: url, accountId: account, key: key, environment: environment,
+            grant: "grant 'value'", release: host.release
+        ))
+        #expect(host.read("download")?.wholeMatch(
+            of: /https:\/\/github.com\/ericlitman\/meatbox\/releases\/download\/(.*)\/(.*)/
+        )?.1 == "v0.3.0-pre.1")
+        #expect(try host.leftovers.isEmpty)
+        #expect(result.output.isEmpty)
+        guard !corrupted else {
+            #expect(result.status != 0)
+            #expect(host.read("arguments") == nil)
+            #expect(host.binary == (installed ? "installed" : nil))
+            return
+        }
+        #expect(result.status == 0)
+        #expect(host.binary == host.read("meatbox"))
+        #expect(host.read("arguments")?.components(separatedBy: "\n") == [
+            "setup", "update", "--binary", host.bin.appending(path: "meatbox").path,
+            "setup", "publisher", "--url", url, "--account-id", account,
+            "--key=\(key)", "--environment-id", environment, "--grant=grant 'value'", "",
+        ])
+    }
+
+    @MainActor @Test func updateSkipsHostsWithoutMeatbox() throws {
+        let absent = try ReleaseHost(installed: false)
+        defer { try? FileManager.default.removeItem(at: absent.home) }
+        let result = try absent.run(absent.release.updateCommand())
+        #expect(result.status == 0)
+        #expect(result.output == #"{"outcome":"absent","release":""}"# + "\n")
+        #expect(absent.read("download") == nil)
+
+        let host = try ReleaseHost(installed: true)
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        #expect(try host.run(host.release.updateCommand()).output
+            == #"{"outcome":"updated"}"# + "\n")
+        #expect(host.read("arguments")?.contains("--allow-unmanaged") == false)
+        #expect(try host.run(host.release.installCommand(allowUnmanaged: true)).status == 0)
+        #expect(host.read("arguments")?.hasSuffix("--allow-unmanaged\n") == true)
+    }
+
+    @Test func releaseNeedsAVersionAndEveryChecksum() {
+        let archives = Dictionary(uniqueKeysWithValues: CLIRelease.platforms.map {
+            ($0, String(repeating: "a", count: 64))
+        })
+        #expect(CLIRelease(version: "0.3.0-pre.1", archives: archives) != nil)
+        for version in [nil, "", "0.3.0'; exit"] {
+            #expect(CLIRelease(version: version, archives: archives) == nil)
+        }
+        for digest in [nil, "", "a'"] {
+            var partial = archives
+            partial["linux-x64"] = digest
+            #expect(CLIRelease(version: "0.3.0", archives: partial) == nil)
+        }
     }
 #endif

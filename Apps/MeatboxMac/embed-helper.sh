@@ -22,6 +22,10 @@ if [ -n "${MEATBOX_MAC_PROFILE_PATH:-}" ]; then
     timestamp="--timestamp"
     lipo "$1" -verify_arch arm64
     lipo "$1" -verify_arch x86_64
+    if [ -z "${MEATBOX_RELEASE:-}" ] || [ "$("$1" --version)" != "meatbox $MEATBOX_RELEASE" ]; then
+        echo "error: distribution needs MEATBOX_RELEASE to match target/release/meatbox" >&2
+        exit 1
+    fi
 else
     set -- "$1" "$SRCROOT/../target/debug/meatbox"
 fi

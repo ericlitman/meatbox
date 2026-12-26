@@ -10,7 +10,7 @@ mapping recorded by this installation.
 
 Keep the Mac awake and signed in. For an always-on host, choose **Use server on another host**
 and select **Install** on a linked Mac or Linux host. Review the HTTPS proposal and compare the
-eight-character claim code in T3 Code. The installer verifies the pinned script and archive.
+eight-character claim code in T3 Code. The installer verifies the archive against the app's checksum.
 Only the requesting Mac can sign the five-minute owner claim. Never copy an owner credential
 into a thread. A Linux user service needs login or lingering.
 
