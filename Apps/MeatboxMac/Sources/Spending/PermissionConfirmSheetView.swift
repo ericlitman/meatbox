@@ -1,7 +1,7 @@
 import MeatboxCore
 import SwiftUI
 
-struct PermissionConfirmSheetMacView: View {
+struct PermissionConfirmSheetView: View {
     let review: PermissionReviewModel
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -24,9 +24,17 @@ struct PermissionConfirmSheetMacView: View {
                                   primary: "Authorize up to \(review.heroAmount)", proceed: confirm)
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
             }
+            #if os(macOS)
             .background(Color(nsColor: .windowBackgroundColor))
+            #else
+            .background(Color(uiColor: .systemBackground))
+            #endif
         }
+        #if os(macOS)
         .frame(minWidth: 360, idealWidth: 500, minHeight: 380, idealHeight: 600)
+        #else
+        .presentationDragIndicator(.visible)
+        #endif
         .onKeyPress(.return) { .handled }
     }
 }

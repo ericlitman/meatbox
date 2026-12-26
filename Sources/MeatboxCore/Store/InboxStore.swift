@@ -64,13 +64,6 @@
             cache.canUndoClearRecentHistory
         }
 
-        public func recentAnswered(now: Date = Date()) -> RecentAnsweredHistory {
-            access(keyPath: \.projection)
-            let rows = InboxOrdering.project(cache, freshness: freshness, filter: filter,
-                                             now: now, draftNotices: draftNotices)
-            return InboxOrdering.recentAnswered(rows, cache: cache, now: now)
-        }
-
         public func clearRecentHistory(_ rows: [PendingDecisionSummary]) async throws {
             guard active else { throw CancellationError() }
             try await InboxActionController(engine: engine).clearRecentHistory(rows)
@@ -121,10 +114,6 @@
             if editOwners[id] == surface {
                 editOwners[id] = nil
             }
-        }
-
-        public func edit(_ draft: DraftDocument, viewport: DraftViewport, surface: UUID) throws {
-            try edit(draft, viewport: viewport, surface: surface) { $0 = draft }
         }
 
         @discardableResult

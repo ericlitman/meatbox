@@ -261,14 +261,8 @@ actor ReplayTransport: InboxTransport {
         credentials: InMemoryCredentialStore()
     )
     let engine = try SyncEngine(account: account, transport: transport)
-    let attempt = Task { try await engine.synchronizeWithBackoff() }
-    let watchdog = Task {
-        try await Task.sleep(for: .seconds(3))
-        attempt.cancel()
-    }
-    defer { watchdog.cancel() }
     do {
-        try await attempt.value
+        try await engine.synchronize()
         Issue.record("expected missing credential")
     } catch URLError.userAuthenticationRequired {}
 }
@@ -360,7 +354,7 @@ func permissionRequest() throws -> DecisionRequest {
     try await engine.synchronize()
     await server.onNextChanges { throw URLError(.serverCertificateUntrusted) }
     do {
-        try await engine.synchronizeWithBackoff()
+        try await engine.synchronize()
         Issue.record("expected trust failure")
     } catch URLError.serverCertificateUntrusted {}
 }

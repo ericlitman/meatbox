@@ -1,9 +1,7 @@
 import Foundation
 
 public struct SubsetCalculationEngine: Sendable {
-    public let rawSelectedGainSum: String
     public let gain: String
-    public let projected: String
     public let projection: String
     public let reachesTarget: Bool
     public let isStale: Bool
@@ -24,9 +22,7 @@ public struct SubsetCalculationEngine: Sendable {
         let maximum = ExactSum(spec.maximumGain.value)
         let bounded = spec.maximumIsUpperBound && !items.isEmpty ? min(raw, maximum) : raw
         let total = ExactSum(spec.baseline.value) + bounded
-        rawSelectedGainSum = raw.text
         gain = bounded.text
-        projected = total.text
         reachesTarget = total >= ExactSum(spec.target.value)
         isStale = spec.measurementTime.date < now
         let prefix = spec.maximumIsUpperBound ? "Up to" : "Estimated"

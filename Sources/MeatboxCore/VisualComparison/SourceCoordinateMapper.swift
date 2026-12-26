@@ -26,27 +26,6 @@ public struct ViewportPoint: Equatable, Sendable {
     public static let zero = Self(x: 0, y: 0)
 }
 
-public struct NormalizedCrop: Equatable, Sendable {
-    public let horizontal: Double
-    public let vertical: Double
-    public let width: Double
-    public let height: Double
-
-    public init(x horizontal: Double, y vertical: Double, width: Double, height: Double) {
-        self.horizontal = horizontal
-        self.vertical = vertical
-        self.width = width
-        self.height = height
-    }
-
-    public static let full = Self(x: 0, y: 0, width: 1, height: 1)
-
-    var valid: Bool {
-        horizontal >= 0 && vertical >= 0 && width > 0 && height > 0 && horizontal + width <= 1 &&
-            vertical + height <= 1
-    }
-}
-
 public enum ExifOrientation: Int, CaseIterable, Sendable {
     case upright = 1, upMirrored, down, downMirrored, leftMirrored, right, rightMirrored, left
 
@@ -55,7 +34,7 @@ public enum ExifOrientation: Int, CaseIterable, Sendable {
     }
 }
 
-/// Pins and crops use the full post-EXIF image with a top-left origin.
+/// Pins use the full post-EXIF image with a top-left origin.
 public struct SourceCoordinateMapper: Equatable, Sendable {
     public enum FitMode: Sendable {
         case fit, fill(minimumScale: Double), actualPixels(displayScale: Double)
@@ -63,19 +42,18 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
 
     public let imageSize: PixelSize
     public let imageOrigin: ViewportPoint
-    private let crop: NormalizedCrop
     private let viewport: PixelSize
 
     public init?(
         sourcePixelSize: PixelSize, exifOrientation: ExifOrientation,
-        cropRectNormalized crop: NormalizedCrop = .full, viewportSize: PixelSize,
-        fitMode: FitMode = .fit, zoomScale: Double = 1, panOffset: ViewportPoint = .zero
+        viewportSize: PixelSize, fitMode: FitMode = .fit, zoomScale: Double = 1,
+        panOffset: ViewportPoint = .zero
     ) {
-        guard sourcePixelSize.valid, viewportSize.valid, crop.valid, zoomScale > 0,
+        guard sourcePixelSize.valid, viewportSize.valid, zoomScale > 0,
               zoomScale.isFinite else { return nil }
         let size = exifOrientation.orientedSize(sourcePixelSize)
-        let horizontal = viewportSize.width / (size.width * crop.width)
-        let vertical = viewportSize.height / (size.height * crop.height)
+        let horizontal = viewportSize.width / size.width
+        let vertical = viewportSize.height / size.height
         let scale: Double = switch fitMode {
         case .fit: min(horizontal, vertical)
         case let .fill(minimumScale): max(horizontal, vertical, minimumScale)
@@ -85,14 +63,11 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
         let height = size.height * scale * zoomScale
         imageSize = PixelSize(width: width, height: height)
         imageOrigin = ViewportPoint(
-            x: viewportSize.width / 2 + panOffset
-                .horizontal - width * (crop.horizontal + crop.width / 2),
-            y: viewportSize.height / 2 + panOffset
-                .vertical - height * (crop.vertical + crop.height / 2)
+            x: viewportSize.width / 2 + panOffset.horizontal - width / 2,
+            y: viewportSize.height / 2 + panOffset.vertical - height / 2
         )
         guard imageSize.valid, imageOrigin.horizontal.isFinite,
               imageOrigin.vertical.isFinite else { return nil }
-        self.crop = crop
         viewport = viewportSize
     }
 
@@ -142,12 +117,10 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
     /// width or no height marks its start.
     public func markArea(from start: ViewportPoint, to end: ViewportPoint) -> ImageMark.Area? {
         guard let origin = viewportToSource(start) else { return nil }
-        let left = max(0, imageOrigin.horizontal + crop.horizontal * imageSize.width)
-        let top = max(0, imageOrigin.vertical + crop.vertical * imageSize.height)
-        let right = min(viewport.width,
-                        imageOrigin.horizontal + (crop.horizontal + crop.width) * imageSize.width)
-        let bottom = min(viewport.height,
-                         imageOrigin.vertical + (crop.vertical + crop.height) * imageSize.height)
+        let left = max(0, imageOrigin.horizontal)
+        let top = max(0, imageOrigin.vertical)
+        let right = min(viewport.width, imageOrigin.horizontal + imageSize.width)
+        let bottom = min(viewport.height, imageOrigin.vertical + imageSize.height)
         let corner = viewportToSource(ViewportPoint(x: min(right, max(left, end.horizontal)),
                                                     y: min(bottom, max(top, end.vertical))))
         let box = corner.flatMap { corner in
@@ -167,10 +140,10 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
         guard within(point.horizontal, 0, viewport.width),
               within(point.vertical, 0, viewport.height)
         else { return nil }
-        let left = imageOrigin.horizontal + crop.horizontal * imageSize.width
-        let top = imageOrigin.vertical + crop.vertical * imageSize.height
-        let right = imageOrigin.horizontal + (crop.horizontal + crop.width) * imageSize.width
-        let bottom = imageOrigin.vertical + (crop.vertical + crop.height) * imageSize.height
+        let left = imageOrigin.horizontal
+        let top = imageOrigin.vertical
+        let right = left + imageSize.width
+        let bottom = top + imageSize.height
         guard within(point.horizontal, left, right), within(point.vertical, top, bottom)
         else { return nil }
         return try? NormalizedPoint(

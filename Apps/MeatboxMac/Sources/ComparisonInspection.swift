@@ -11,23 +11,19 @@ extension View {
                     .onAppear { review.zoom.fill = review.isBeforeAfter }
             }
         #else
-            #if os(macOS)
-                let visible = NSScreen.main?.visibleFrame.size
-                let source = review.maxInspectorSourceSize
-                let chrome = PixelSize(width: 0,
-                                       height: review.isPairFlipMode ? 120 : 100)
-                let size = ComparisonLayout.macInspectorSize(
-                    source: source,
-                    visible: visible.map { PixelSize(width: $0.width, height: $0.height) },
-                    chrome: chrome
-                )
-            #endif
+            let visible = NSScreen.main?.visibleFrame.size
+            let source = review.maxInspectorSourceSize
+            let chrome = PixelSize(width: 0,
+                                   height: review.isPairFlipMode ? 120 : 100)
+            let size = ComparisonLayout.macInspectorSize(
+                source: source,
+                visible: visible.map { PixelSize(width: $0.width, height: $0.height) },
+                chrome: chrome
+            )
             return sheet(isPresented: presented) {
                 ComparisonInspection(review: review)
-                #if os(macOS)
                     .frame(width: size.width, height: size.height)
                     .presentationSizing(.fitted)
-                #endif
             }
         #endif
     }

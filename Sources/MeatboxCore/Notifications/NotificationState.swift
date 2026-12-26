@@ -86,10 +86,6 @@ public struct NotificationState: Sendable {
     public var capability: PushStatus?
     public var cloudAlerts = CloudAlertAvailability.notConfigured
     public var review: ActiveReview?
-    public var clientObservedAt: Date?
-    public var serverAcceptedAt: Date? {
-        capability?.lastApnsAcceptedAt?.date
-    }
 
     public init() {}
 }
@@ -185,16 +181,12 @@ public extension NotificationState {
     }
 }
 
-public extension NotificationController {
-    internal static func key(account: AccountId?, device: DeviceId) -> String {
+extension NotificationController {
+    static func key(account: AccountId?, device: DeviceId) -> String {
         "notifications.\(account?.stringValue ?? "").\(device.stringValue)"
     }
 
-    internal func accepts(_ event: NotificationEvent) -> Bool {
+    func accepts(_ event: NotificationEvent) -> Bool {
         event.accountId == activeAccountId
-    }
-
-    func visitInbox() async {
-        await reconnect()
     }
 }

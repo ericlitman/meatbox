@@ -101,7 +101,7 @@ private struct Offline: DraftTransport {
                 try context.assert(engine.result(for: "launch", build: "12.6").status == .later)
                 engine.observe("12.4")
             default:
-                try context.assert(engine.spec.testFlightLink?.scheme == "https")
+                try context.assert(engine.spec.appLink?.scheme == "https")
             }
             try context.assert(engine.answer(.later)?.checks.map(\.result) == expected)
             try context.assert((engine.answer(.approved) != nil) == (expected == [.pass, .pass]))
@@ -152,12 +152,9 @@ private struct Offline: DraftTransport {
                                                             document: blank(request), now: now))
     let url = try #require(snapshot.returnURL)
     #expect(url.scheme == "meatbox")
-    let account = request.authority.recipientId
-    #expect(try InboxActionController.resolve(url, account: account)
-        == request.identity.requestId)
-    #expect(throws: InboxError.wrongAccount) {
-        try InboxActionController.resolve(url, account: AccountId("other-account"))
-    }
+    let link = try InboxActionController.parseRequestLink(url)
+    #expect(link.accountId == request.authority.recipientId)
+    #expect(link.requestId == request.identity.requestId)
 }
 
 @Test func terminalRequestsCannotRemainPinned() throws {
@@ -235,7 +232,7 @@ private struct Offline: DraftTransport {
     for (link, valid) in links {
         let spec = BuildCheckSpec(requiredBuild: "1", checks: [], previousLaterFromBuild: nil,
                                   appLinkUrl: link)
-        #expect((spec.testFlightLink != nil) == valid, "\(link)")
+        #expect((spec.appLink != nil) == valid, "\(link)")
     }
 }
 

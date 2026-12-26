@@ -37,7 +37,8 @@ struct MacEvidenceView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !blind {
                 if let date = item.asOf {
-                    Text("As of \(date.local)").font(Appearance.metadata).monospacedDigit()
+                    Text("As of \(date.date.inboxTimestamp)").font(Appearance.metadata)
+                        .monospacedDigit()
                 }
             }
             switch item.availability {

@@ -8,10 +8,6 @@ import Testing
         let width = Double(sample.0)
         let height = Double(sample.1)
         let viewport = PixelSize(width: 200 + width / 4, height: 150 + height / 4)
-        let left = Double(sample.0 % 400) / 1000
-        let top = Double(sample.1 % 400) / 1000
-        let crop = NormalizedCrop(x: left, y: top, width: 0.55, height: 0.47)
-        let center = try NormalizedPoint(x: left + 0.275, y: top + 0.235)
         let pan = ViewportPoint(x: width / 13 - 90, y: height / 15 - 60)
         let zoom = 1 + Double(sample.1 % 701) / 100
         for orientation in ExifOrientation.allCases {
@@ -23,20 +19,22 @@ import Testing
             for mode in modes {
                 let mapper = try #require(SourceCoordinateMapper(
                     sourcePixelSize: PixelSize(width: width, height: height),
-                    exifOrientation: orientation, cropRectNormalized: crop, viewportSize: viewport,
+                    exifOrientation: orientation, viewportSize: viewport,
                     fitMode: mode, zoomScale: zoom, panOffset: pan
                 ))
                 let point = try NormalizedPoint(
-                    x: center.horizontal + min(0.12, 10 / mapper.imageSize.width),
-                    y: center.vertical - min(0.16, 10 / mapper.imageSize.height)
+                    x: 0.5 + min(0.12, 10 / mapper.imageSize.width),
+                    y: 0.5 - min(0.16, 10 / mapper.imageSize.height)
                 )
                 let tap = mapper.sourceToViewport(point)
                 let result = try #require(mapper.viewportToSource(tap))
                 try context.assert(abs(result.horizontal - point.horizontal) < 1e-9)
                 try context.assert(abs(result.vertical - point.vertical) < 1e-9)
                 try context.assert(mapper.viewportToSource(.init(x: -1, y: tap.vertical)) == nil)
-                let outside = try NormalizedPoint(x: left + 0.56, y: top)
-                try context.assert(mapper.viewportToSource(mapper.sourceToViewport(outside)) == nil)
+                let right = mapper.imageOrigin.horizontal + mapper.imageSize.width
+                try context.assert(
+                    mapper.viewportToSource(.init(x: right + 1, y: tap.vertical)) == nil
+                )
             }
         }
     }
@@ -54,16 +52,14 @@ import Testing
 @Test func clippedPointsAndDegenerateImagesAreRejected() throws {
     let size = PixelSize(width: 320, height: 160)
     let empty = PixelSize(width: 0, height: 10)
-    let crop = NormalizedCrop(x: 0, y: 0, width: 0.5, height: 0)
     func mapper(
-        _ source: PixelSize, _ viewport: PixelSize, _ crop: NormalizedCrop = .full, zoom: Double = 1
+        _ source: PixelSize, _ viewport: PixelSize, zoom: Double = 1
     ) -> SourceCoordinateMapper? {
         SourceCoordinateMapper(sourcePixelSize: source, exifOrientation: .right,
-                               cropRectNormalized: crop, viewportSize: viewport, zoomScale: zoom)
+                               viewportSize: viewport, zoomScale: zoom)
     }
     #expect(mapper(size, empty) == nil)
     #expect(mapper(empty, size) == nil)
-    #expect(mapper(size, size, crop) == nil)
     for zoom in [0, -1, .infinity, .nan] {
         #expect(mapper(size, size, zoom: zoom) == nil)
     }
@@ -124,19 +120,8 @@ private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
     }
 }
 
-@Test func extremeFocusKeepsZoomedImageCoveringViewport() throws {
-    for zoom in [2.0, 8, 64] {
-        for focus in corners {
-            let mapper = try focused(PixelSize(width: 1000, height: 1000), zoom: zoom, focus: focus)
-            #expect(mapper.imageOrigin.horizontal <= 0 && mapper.imageOrigin.vertical <= 0)
-            #expect(mapper.imageOrigin.horizontal + mapper.imageSize.width >= square.width)
-            #expect(mapper.imageOrigin.vertical + mapper.imageSize.height >= square.height)
-        }
-    }
-}
-
 @Test func sharedFocusKeepsEveryAspectVisible() throws {
-    for zoom in [1.0, 2, 4, 16] {
+    for zoom in [1.0, 2, 4, 8, 16, 64] {
         for focus in corners {
             let squareImage = try focused(PixelSize(width: 1000, height: 1000), zoom: zoom,
                                           focus: focus)
