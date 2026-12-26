@@ -147,7 +147,7 @@ A `compat` run passes only if it prints `true` twice. Then use the disposable ac
    version.
 
    ```sh
-   APP=/Applications/Meatbox.app
+   APP=~/Applications/Meatbox.app
    BUNDLE_ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
    defaults write "$BUNDLE_ID" SUEnableAutomaticChecks -bool false
    ```
@@ -167,25 +167,38 @@ real Meatbox sign-in. In any other user it can sign in to the real server and se
 to the owner's devices. Turning off iCloud settings or signing out is not enough. The check below
 is a second guard and does not replace this rule.
 
-From a checkout on `<test-host>`, in the same turn, run the check and open the app only if it
-passes. The empty `T3CODE_HOME` keeps the app from finding servers through T3 Code.
+`<test-user>` below is that user. Its name and how to log it in are in the owner's private notes, with
+the host. Put the app in its `~/Applications`, not in `/Applications`. Take a turn before you log in,
+then open its desktop with a Screen Sharing client and keep that connection open. Do not sign in to
+an Apple Account if macOS offers it.
+
+Run every command for the app inside that user's session. A plain `sudo -u` still reads the
+Keychain of the user who runs it. From a checkout that `<test-user>` can read, in the same turn, run
+the check and open the app only if it passes. The empty `T3CODE_HOME` keeps the app from finding
+servers through T3 Code.
 
 ```sh
-scripts/bombadil-mac.sh --check-keychain-sync &&
-  open --env T3CODE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-t3.XXXXXXXX")" \
-    /Applications/Meatbox.app
+TEST_USER="<test-user>"
+as_test_user() {
+  sudo launchctl asuser "$(id -u "$TEST_USER")" sudo -u "$TEST_USER" -H "$@"
+}
+T3_EMPTY=$(as_test_user mktemp -d /tmp/meatbox-t3.XXXXXXXX)
+as_test_user scripts/bombadil-mac.sh --check-keychain-sync &&
+  as_test_user open --env T3CODE_HOME="$T3_EMPTY" "/Users/$TEST_USER/Applications/Meatbox.app"
 ```
+
+When you finish, log the user out with `sudo launchctl bootout "gui/$(id -u "$TEST_USER")"`.
 
 If you do not open the app, record the item as `skipped`.
 
 ### Reset the disposable account
 
-Quit Meatbox. With the signed app in `/Applications`, run this only on the disposable account. It
+Quit Meatbox. With the signed app in `~/Applications`, run this only on the disposable account. It
 clears the signed app, the unsigned smoke build and their shared files. An error that a domain or
 directory does not exist means that it is already clear.
 
 ```sh
-APP=/Applications/Meatbox.app
+APP=~/Applications/Meatbox.app
 BUNDLE_ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
 defaults delete "$BUNDLE_ID"
 defaults delete com.meatbox.mac
@@ -201,7 +214,7 @@ rm -r ~/Library/Application\ Support/Meatbox
 2. Point the app at the candidate's feed and choose **Check for Updates…**.
 
    ```sh
-   APP=/Applications/Meatbox.app
+   APP=~/Applications/Meatbox.app
    BUNDLE_ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
    defaults write "$BUNDLE_ID" SUFeedURL \
      "https://github.com/ericlitman/meatbox/releases/download/$CANDIDATE/appcast.xml"
