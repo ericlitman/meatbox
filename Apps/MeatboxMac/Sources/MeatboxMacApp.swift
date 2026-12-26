@@ -32,6 +32,14 @@ enum MeatboxMacApp {
                      keyEquivalent: "r").target = delegate
         file.addItem(withTitle: "Send Answer", action: #selector(delegate.sendAnswer),
                      keyEquivalent: "\r").target = delegate
+        for (title, key, action) in [
+            ("Previous Card", "[", #selector(delegate.previousCard)),
+            ("Next Card", "]", #selector(delegate.nextCard)),
+        ] {
+            let item = file.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command, .shift]
+            item.target = delegate
+        }
         file.addItem(withTitle: "Close", action: #selector(delegate.closeWindow),
                      keyEquivalent: "w").target = delegate
         let edit = menu("Edit", in: bar)

@@ -3,10 +3,14 @@ import SwiftUI
 
 struct NotchContent: View {
     static let splitWidth: CGFloat = 1000
+    private static let shortcutWidth: CGFloat = 480
+    private static let positionWidth: CGFloat = 440
+    private static let tightWidth: CGFloat = 380
     @Bindable var surface: MacSurface
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var width: CGFloat = 0
+    @FocusState private var focused: Bool
     private var workspace: MacWorkspace {
         surface.workspace
     }
@@ -40,7 +44,7 @@ struct NotchContent: View {
         ))
         VStack(spacing: 0) {
             if surface.visiting, surface.page != .setup {
-                chrome
+                chrome.focused($focused)
                 if surface.selection == nil {
                     MacBanners(surface: surface)
                         .padding(.horizontal, surface.attachedEar)
@@ -49,6 +53,7 @@ struct NotchContent: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: focused) { surface.focused = focused }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(Color(sRGB: palette.tokens.background))
         .font(Appearance.body)
@@ -106,9 +111,10 @@ struct NotchContent: View {
             HStack(spacing: 0) {
                 if split, surface.sidebar, let store = workspace.store {
                     MacQueueView(store: store, surface: surface).frame(width: 300)
+                        .focused($focused)
                     Divider()
                 }
-                MacReaderDestination(surface: surface).id(surface.selection)
+                MacReaderDestination(surface: surface).focused($focused).id(surface.selection)
                     .padding(.horizontal, surface.attachedEar)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -165,7 +171,7 @@ struct NotchContent: View {
     }
 
     private var navigation: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: surface.detached && width < Self.tightWidth ? 4 : 8) {
             if surface.detached {
                 if surface.page == .inbox, workspace.store != nil, workspace.setup.inProgress {
                     Button("Continue setup") { controller?.visit(.setup) }
@@ -173,13 +179,13 @@ struct NotchContent: View {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
                 } else if surface.page != .inbox, workspace.store != nil {
-                    Button("Inbox", systemImage: "chevron.left") {
-                        if surface.save() {
-                            surface.navigate(.inbox)
-                        }
+                    Button("Inbox", systemImage: "chevron.left") { controller?.back() }
+                    if surface.selection != nil, width >= Self.shortcutWidth {
+                        ShortcutHint(shortcut: workspace.shortcut)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                CardPager(surface: surface, showsPosition: width >= Self.positionWidth)
                 if let id = surface.selection, let request = workspace.store?.cache.requests[id] {
                     MacRequestMenu(surface: surface, request: request)
                 }
@@ -194,8 +200,12 @@ struct NotchContent: View {
                     Spacer()
                 } else {
                     Button("Inbox", systemImage: "chevron.left") { controller?.back() }
+                    if surface.selection != nil {
+                        ShortcutHint(shortcut: workspace.shortcut)
+                    }
                     Spacer()
                 }
+                CardPager(surface: surface)
                 if surface.selection != nil {
                     Button("Detach", systemImage: "macwindow.on.rectangle") {
                         controller?.detach()

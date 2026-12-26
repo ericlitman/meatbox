@@ -115,10 +115,14 @@ struct OptionsGroup: View {
                     if let select {
                         Button { select(option.id) } label: { row(
                             option,
+                            symbol: symbol(for: option, at: index),
                             showEstimate: estimate == nil
                         ) }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(option.selected ? .isSelected : [])
+                        #if os(macOS)
+                            .cardFocus(.options)
+                        #endif
+                            .accessibilityAddTraits(option.selected ? .isSelected : [])
                     } else {
                         row(option, showEstimate: estimate == nil)
                     }
@@ -128,10 +132,24 @@ struct OptionsGroup: View {
         }
     }
 
-    private func row(_ option: RequestDetailPresentation.Option, showEstimate: Bool) -> some View {
+    private func symbol(for option: RequestDetailPresentation.Option, at index: Int) -> String {
+        if option.selected {
+            return "checkmark.circle.fill"
+        }
+        #if os(macOS)
+            if index < 9 {
+                return "\(index + 1).circle"
+            }
+        #endif
+        return "circle"
+    }
+
+    private func row(
+        _ option: RequestDetailPresentation.Option, symbol: String? = nil, showEstimate: Bool
+    ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if select != nil {
-                Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
+            if let symbol {
+                Image(systemName: symbol)
                     .foregroundStyle(option.selected ? Color.meatbox : palette.metadata)
                     .accessibilityHidden(true)
             }

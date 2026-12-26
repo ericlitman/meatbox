@@ -378,6 +378,10 @@ extension VisualReview {
         }
     }
 
+    func ordinal(for choice: Choice) -> Int? {
+        displayedChoiceIds.prefix(9).firstIndex { $0.sameBytes(choice.id) }.map { $0 + 1 }
+    }
+
     var displayedChoiceIds: [String] {
         if isBeforeAfter {
             return earlierOnScreen == nil ? choices.map(\.id) : []

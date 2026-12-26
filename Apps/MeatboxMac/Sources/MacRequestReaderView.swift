@@ -123,6 +123,7 @@ struct MacRequestReaderView: View {
     var body: some View {
         ScrollViewReader { proxy in
             reader
+                .ownsCardFocus(editor.surface, scroller: proxy)
                 .onChange(of: review.problem, initial: true, proxy.revealNotices)
                 .onChange(of: conflict, initial: true, proxy.revealNotices)
                 .onChange(of: review.replaced, initial: true, proxy.revealNotices)

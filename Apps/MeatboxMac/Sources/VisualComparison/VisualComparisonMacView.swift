@@ -81,6 +81,7 @@ struct PlatformComparison: View {
                     }
                     .focusable()
                     .focused($focused)
+                    .cardFocus(.image)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
                         if review.isPairFlipMode {
                             if press.phase == .down {

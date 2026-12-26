@@ -90,12 +90,15 @@ struct MacActionBar: View {
             }
             actions
             if editor.writable, ordinary {
-                let enabled = editor.answer != nil && editor.review.replaced == nil
+                let enabled = editor.sendable
                 let hint = enabled ? nil : editor.review.document.sendHint(
                     for: request,
                     correcting: editor.review.correcting
                 )
+                let commandToSend = !editor.surface.returnSends ||
+                    InteractionKind(request.interaction) == .response
                 DecisionButtons(correcting: editor.review.correcting, enabled: enabled, hint: hint,
+                                commandToSend: commandToSend,
                                 cancel: editor.review.cancelCorrection, send: editor.send)
             } else if editor.review.correcting {
                 HStack {

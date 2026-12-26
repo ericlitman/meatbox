@@ -44,10 +44,21 @@ extension NotchPanelController {
         }
     }
 
-    private func show(_ page: MacSurface.Page) {
+    func show(_ page: MacSurface.Page) {
         guard surface.save() else { return }
         surface.navigate(page)
         visibilityChanged()
+    }
+
+    func canStep(_ offset: Int) -> Bool {
+        !sheetAttached && hostingWindow?.composing != true && surface.neighbor(offset) != nil
+    }
+
+    func step(_ offset: Int) {
+        guard canStep(offset), let store = surface.workspace.store,
+              let next = surface.neighbor(offset) else { return }
+        visit(.review(next))
+        highlight(next, in: store)
     }
 
     private func highlight(_ next: RequestId, in store: InboxStore) {
