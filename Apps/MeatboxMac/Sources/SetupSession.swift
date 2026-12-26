@@ -84,8 +84,7 @@ final class SetupSession {
                                         ready: verified == account))
             }
         }
-        let host = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        rows.append(SetupServer(account: local, name: "This Mac (\(host))",
+        rows.append(SetupServer(account: local, name: "This Mac (\(MacWorkspace.hostName))",
                                 ready: local != nil && local == verified, isThisMac: true))
         return rows
     }
@@ -231,9 +230,8 @@ extension SetupSession {
                 try await workspace.activate(saved, setupOwned: true)
             }
         } else {
-            let matching = workspace.discoveredServers.filter { $0.account == account }
-            if let owner = try await workspace.enrollment.automatic(
-                matching, device: "Meatbox for Mac"
+            if let owner = try await workspace.enrollment.signIn(
+                account, among: workspace.discoveredServers, device: MacWorkspace.deviceLabel
             ) {
                 try Task.checkCancellation()
                 try await workspace.activate(owner, setupOwned: true)
@@ -271,7 +269,7 @@ extension SetupSession {
                 let link = try PairingInvitation(input, server: serverAddress)
                 let offer = try await link.inspect()
                 try Task.checkCancellation()
-                try await workspace.join(link, offer: offer, device: "Meatbox for Mac",
+                try await workspace.join(link, offer: offer, device: MacWorkspace.deviceLabel,
                                          setupOwned: true)
                 workspace.finishPairing()
             }

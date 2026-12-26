@@ -15,6 +15,7 @@ TURN_SLOT="$ACCOUNT_HOME/.cache/test-mac-run/slot"
 
 DISPOSABLE_ACCOUNT=0
 DOCTOR_ONLY=0
+KEYCHAIN_SYNC_ONLY=0
 SPEC=""
 EXPLICIT_SPEC=0
 MODE=fuzz
@@ -62,6 +63,8 @@ Options:
   --disposable-account  Required for healthy and recovery runs (writes the app's
                         per-user defaults, ~/.meatbox, and Application Support)
   --doctor              Run preflight checks only and exit
+  --check-keychain-sync Check only that iCloud Keychain is off and exit.
+                        Run it before opening any signed build
   --app <path>          Path to Meatbox.app or Meatbox.app/Contents/MacOS/Meatbox
                         (omitting builds meatbox-cli and unsigned MeatboxMac)
   --bombadil <path>     Path to bombadil CLI (default: $BOMBADIL or PATH)
@@ -111,6 +114,36 @@ take_turn() {
   printf 'bombadil-mac.sh since %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$TURN_SLOT"
 }
 
+check_keychain_sync() {
+  python3 - <<'PY'
+import json
+import subprocess
+import sys
+
+try:
+    proc = subprocess.run(
+        ["/usr/sbin/otctl", "status", "--json"], capture_output=True, text=True
+    )
+    status = json.loads(proc.stdout)
+    if proc.returncode == 0:
+        sync = status["contextDump"]["self"]["stableInfo"]["user_controllable_view_status"]
+    elif "com.apple.security.octagon Code=56 " in status["error"]:
+        sync = "DISABLED"
+    else:
+        sys.exit(f"cannot read iCloud Keychain status: otctl exited {proc.returncode}")
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    sys.exit(f"cannot read iCloud Keychain status: {type(exc).__name__}")
+if sync != "DISABLED":
+    sys.exit("iCloud Keychain is on, so a signed build would use a real sign-in.")
+PY
+}
+
+reads_shared_sign_in() {
+  local entitlements
+  entitlements="$(/usr/bin/codesign -d --entitlements - --xml "$1" 2>/dev/null || true)"
+  [[ "$entitlements" == *".com.meatbox.enrollment<"* ]]
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --fixtures)
@@ -146,6 +179,10 @@ while [ $# -gt 0 ]; do
       ;;
     --doctor)
       DOCTOR_ONLY=1
+      shift
+      ;;
+    --check-keychain-sync)
+      KEYCHAIN_SYNC_ONLY=1
       shift
       ;;
     --app)
@@ -200,6 +237,12 @@ if [ "$MODE" != shrink ] && [ -n "$PROPERTY$TIME_LIMIT" ]; then
 fi
 if [ "$MODE" = fuzz ] && [ "$EXPLICIT_SPEC" = 1 ]; then
   die "--spec requires --reproduce or --shrink"
+fi
+
+if [ "$KEYCHAIN_SYNC_ONLY" -eq 1 ]; then
+  check_keychain_sync
+  printf 'iCloud Keychain is off\n'
+  exit 0
 fi
 
 take_turn || exit $?
@@ -404,6 +447,15 @@ run_doctor() {
   else
     printf 'doctor: FAIL Aqua session is locked or unavailable\n' >&2
     ok=0
+  fi
+
+  if [ "$SPEC" != fixtures ] && [ -n "$APP_ARG" ] && reads_shared_sign_in "$APP_ARG"; then
+    if check_keychain_sync; then
+      printf 'doctor: OK iCloud Keychain is off for a signed build\n'
+    else
+      printf 'doctor: FAIL signed build can reach a real sign-in\n' >&2
+      ok=0
+    fi
   fi
 
   local dialogs

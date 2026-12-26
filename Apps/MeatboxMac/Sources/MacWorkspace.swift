@@ -8,6 +8,8 @@ typealias SavedAccount = ServerAccount
 
 @MainActor @Observable
 final class MacWorkspace {
+    static let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+    static let deviceLabel = "\(hostName) (Meatbox for Mac)"
     let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
     @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
     @ObservationIgnored private lazy var sessions = AccountSessionManager(root: root,
@@ -422,7 +424,7 @@ extension MacWorkspace {
             joining = false
             coordinator?.openQueuedLinks()
         }
-        try await enrollment.requestApproval(account, device: "Meatbox for Mac", display: display)
+        try await enrollment.requestApproval(account, device: Self.deviceLabel, display: display)
         try Task.checkCancellation()
         guard account.matches(discoveredServers) else { throw PairingProblem.changed }
         try await activate(account, setupOwned: setupOwned)

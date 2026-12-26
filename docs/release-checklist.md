@@ -17,8 +17,8 @@ Keep it to these five. An item that has found nothing for ten releases is a cand
 ## Rules
 
 - Use a throwaway server, a disposable Mac account and synthetic cards. Never use a real account.
-  The disposable account must not be signed in to an Apple Account that holds a real Meatbox
-  sign-in.
+- Before you open a signed app on the Mac, follow
+  [Open a signed app](#open-a-signed-app) every time.
 - Do not ask the owner. The agent that runs the release fixes real defects and decides the rest.
 - When an item cannot run, record `skipped`. When a failure does not matter to users, record
   `fail-ship`. Give the reason in one line and ship.
@@ -158,6 +158,20 @@ A `compat` run passes only if it prints `true` twice. Then use the disposable ac
 
 Run this before the smoke test, so that every macOS prompt is answered first. Use the disposable
 account on `<test-host>`.
+
+### Open a signed app
+
+A signed app takes a real sign-in from iCloud Keychain when the Mac syncs one. From a checkout on
+`<test-host>`, in the same turn, run the check and open the app only if it passes. The empty
+`T3CODE_HOME` keeps the app from finding servers through T3 Code.
+
+```sh
+scripts/bombadil-mac.sh --check-keychain-sync &&
+  open --env T3CODE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-t3.XXXXXXXX")" \
+    /Applications/Meatbox.app
+```
+
+If the check fails, record the item as `skipped`.
 
 ### Reset the disposable account
 

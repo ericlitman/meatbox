@@ -88,12 +88,51 @@ public struct OwnerEnrollment: Sendable {
         try? pending.setToken(nil, for: account)
     }
 
+    private func reusable(_ account: ServerAccount) throws -> SyncedEnrollment? {
+        let prefix = "mbx_owner_device_"
+        guard !SyncedEnrollmentStore.dismissed(account.id),
+              let token = try credentials.token(for: account.id), token.hasPrefix(prefix),
+              let credentialId = token.dropFirst(prefix.count).split(separator: ".").first
+        else { return nil }
+        let synced = try SyncedEnrollmentStore.records().first {
+            $0.account.id == account.id && $0.account.key == account.key
+        }
+        let directory = AccountDirectory(root: root, accountId: account.id)
+        guard try synced != nil || HTTPInboxTransport.isAuthorized(
+            token, key: account.key, account: directory
+        ) else { return nil }
+        return SyncedEnrollment(account: account, credentialId: String(credentialId),
+                                token: token, migrationSeq: synced?.migrationSeq ?? 0)
+    }
+
+    private func reuse(_ account: ServerAccount) async throws -> ServerAccount? {
+        guard let saved = try reusable(account) else { return nil }
+        do {
+            try await authorize(account, credentialId: saved.credentialId, token: saved.token,
+                                migrationSeq: saved.migrationSeq)
+            return account
+        } catch InboxError.rejected(401, _) {
+            return nil
+        }
+    }
+
+    public func signIn(
+        _ account: ServerAccount, among candidates: [ServerCandidate], device: String
+    ) async throws -> ServerAccount? {
+        let matching = candidates.filter { $0.account == account }
+        if let owner = try await automatic(matching, device: device) {
+            return owner
+        }
+        return try await reuse(account)
+    }
+
     public func automatic(
         _ candidates: [ServerCandidate], device: String
     ) async throws -> ServerAccount? {
         let eligible = try candidates.filter {
             guard !$0.pinConflict else { return false }
             return try $0.enrollment != nil || pending.token(for: $0.account.id) != nil
+                || reusable($0.account) != nil
         }
         guard eligible.count == 1, let candidate = eligible.first else { return nil }
         let account = candidate.account
@@ -103,6 +142,9 @@ public struct OwnerEnrollment: Sendable {
             }
         } catch InboxError.rejected(401, _) {
             finish(account.id)
+        }
+        if let reused = try await reuse(account) {
+            return reused
         }
         guard let record = candidate.enrollment else { return nil }
         let (owner, _) = try await verified(record)

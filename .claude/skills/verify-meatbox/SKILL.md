@@ -125,6 +125,7 @@ Doctor checks:
 - `bombadil-macos --check-access` passes (Accessibility permission granted).
 - No `Meatbox` app process, `meatbox serve` process, or TCP listener on port `7420` is running. A failed `ps` or `lsof` probe fails the check.
 - No macOS system dialog owned by `UserNotificationCenter`, `CoreServicesUIAgent`, `SecurityAgent` or `universalAccessAuthWarn` is on screen. A failed window probe fails the check.
+- When `--app` names a build signed for the shared sign-in, iCloud Keychain is off. An unreadable status fails the check. See [Signed builds](#signed-builds).
 
 Build both tools from these exact commits:
 
@@ -148,6 +149,18 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 - On first launch the app initializes the disposable server and CLI profile. Before seeding or reading back requests, the script checks that the CLI profile and the first saved Mac account share the managed account ID and `http://127.0.0.1:7420` endpoint.
 - The CLI reuses open synthetic requests in project `local` and creates missing ones. The chart, checklist and layout proof stay open. The disposable question ends with a campaign tag such as `[bmb-1a2b3c4d]`, and only that question accepts an automated answer. An open tagged request is reused, otherwise a new tag is drawn. Each successful campaign adds one answered request to history.
 - The bootstrap app or seed helper stops before fuzzing. During healthy runs the app owns its foreground helper. After clean shutdown, the script starts the helper briefly for CLI readback and stops it before binding the recovery stub.
+
+## Signed builds
+
+A signed or published build reads the shared sign-in from iCloud Keychain. On a Mac where iCloud Keychain syncs a real account, the build signs in to that account's server and adds an owner login. A temporary `HOME` does not prevent this, because the macOS data protection keychain belongs to the user account.
+
+Before you open any signed or published build on `<test-host>`, in the same turn:
+
+1. Run `scripts/bombadil-mac.sh --check-keychain-sync` and require exit 0. If it fails, do not open the build.
+2. Set `T3CODE_HOME` to an empty directory for the launch, so the build finds no T3 Code servers.
+3. Confirm that the build starts at first-run setup.
+
+Turning iCloud Keychain off does not prove that the synced items left the Mac. When macOS asks, choose to delete them from this Mac only. Never delete the shared sign-in item while iCloud Keychain is on, and never use Remove Account for a real account on `<test-host>`. Both reach the owner's other devices.
 
 ## Drive the local service
 
