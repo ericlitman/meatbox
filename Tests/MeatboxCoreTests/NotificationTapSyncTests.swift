@@ -71,7 +71,7 @@ struct NotificationTapSyncTests {
         let harness = try ControllerHarness()
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         await harness.register()
-        await harness.controller.visitInbox()
+        await harness.controller.reconnect()
         #expect(await harness.server.tokens == ["01"])
         #expect(await harness.server.snapshots == 0)
         #expect(await harness.server.changes == 0)

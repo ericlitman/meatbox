@@ -37,13 +37,7 @@ public struct BackgroundNotificationSync {
         guard let storage = try? storage(), storage.isPublished else { return .noData }
         guard let saved = try? storage.loadAccounts().first else { return .noData }
         let keys = credentials(storage.root)
-        let token: String
-        do {
-            guard let value = try keys.token(for: saved.id), !value.isEmpty else {
-                return .noData
-            }
-            token = value
-        } catch {
+        guard let token = try? keys.token(for: saved.id), !token.isEmpty else {
             return .noData
         }
         do {

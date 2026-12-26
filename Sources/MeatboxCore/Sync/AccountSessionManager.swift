@@ -241,14 +241,6 @@ extension AccountDirectory {
             try await store.reload()
         }
 
-        public func authorize(
-            _ token: String, for id: AccountId, at endpoint: URL, key: String
-        ) throws {
-            try HTTPInboxTransport.authorize(token, at: endpoint, key: key,
-                                             account: AccountDirectory(root: root, accountId: id),
-                                             credentials: credentials)
-        }
-
         public func recognizes(
             _ endpoint: URL, for id: AccountId, saved: URL, key: String
         ) async throws -> Bool {

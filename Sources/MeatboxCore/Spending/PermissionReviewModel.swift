@@ -52,7 +52,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
               ContractCompatibility.checkWriteSupport(request).isEmpty,
               ContractCompatibility.permissionIssues(request, spec).isEmpty,
               try spec.batchDigest == Self.batchDigest(request, spec, expiry)
-        else { throw InboxError.invalidAction("permission terms") }
+        else { throw InboxError.invalidAction("These permission terms can’t be verified.") }
         self.request = request
         expiresAt = expiry
         self.spec = spec
@@ -63,7 +63,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
         _ request: DecisionRequest, _ spec: PermissionSpec, _ expiry: Timestamp
     ) throws -> ContentDigest {
         guard case var .object(manifest) = try JSONValue(encoding: spec) else {
-            throw InboxError.invalidAction("permission terms")
+            throw InboxError.invalidAction("These permission terms can’t be verified.")
         }
         manifest["batchDigest"] = nil
         manifest["projectId"] = .string(request.identity.projectId.stringValue)

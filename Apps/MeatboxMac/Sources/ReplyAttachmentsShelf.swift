@@ -8,15 +8,6 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class ReplyFileState {
     var problems = [String]()
-
-    init() {
-        let arguments = CommandLine.arguments
-        if arguments.contains("--demo-fixtures"), arguments.contains("--demo-oversized-reply") {
-            let demo = ReplyFileError.tooLarge("Screen recording.mov", 142_000_000)
-            problems = [demo.localizedDescription]
-        }
-    }
-
     var importing = 0
     var available = Set<ContentDigest>()
     private(set) var generation = 0

@@ -2109,13 +2109,12 @@ async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
         0
     );
 
+    let png = concat!(
+        "<img src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lE",
+        "QVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='>"
+    );
     let embedded = f
-        .rpc(
-            "check",
-            json!({"manifest":html_manifest(
-                "<img src=\"data:image/png;base64,AA==\"><img src=\"data:image/png;base64,BB==\">"
-            )}),
-        )
+        .rpc("check", json!({"manifest":html_manifest(&png.repeat(2))}))
         .await;
     assert_eq!(embedded["pass"], true, "{embedded}");
     assert!(embedded["warnings"]

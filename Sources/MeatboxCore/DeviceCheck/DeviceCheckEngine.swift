@@ -307,10 +307,3 @@ public extension DraftFileStore {
         }
     }
 }
-
-public extension BuildCheckSpec {
-    var testFlightLink: URL? {
-        guard let link = appLinkUrl, Self.validAppLink(link) else { return nil }
-        return URL(string: link, encodingInvalidCharacters: false)
-    }
-}

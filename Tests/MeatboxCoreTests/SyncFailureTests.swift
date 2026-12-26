@@ -139,3 +139,14 @@ import Testing
     #expect(recovered.failure == nil)
     #expect(recovered.cache.journal.isEmpty)
 }
+
+@Test(arguments: [
+    InboxError.wrongAccount, .cursorExpired, .invalidCursor, .serverUpdateRequired,
+    .conflict("stale_revision", 2, nil), .rejected(401, "unauthorized"),
+    .rejected(500, "http_error"), .invalidAction("Request unavailable"),
+    .preflight([ContractCompatibility.invalidAnswer]), .invalidMedia,
+]) func inboxErrorsReadAsSentences(_ error: InboxError) throws {
+    let text = try #require(error.errorDescription)
+    #expect(text.hasText && !text.contains("_"))
+    #expect(error.localizedDescription == text)
+}

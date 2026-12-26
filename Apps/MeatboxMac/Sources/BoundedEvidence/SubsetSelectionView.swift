@@ -1,12 +1,13 @@
 import MeatboxCore
 import SwiftUI
 
-struct SubsetSelectioniOSView: View {
+struct SubsetSelectionView: View {
     let request: DecisionRequest
     let spec: SubsetSpec
     @Binding var selected: Set<String>
     let writable: Bool
     let recheck: (SubsetAnswer) -> Void
+    var offer: (AnswerPayload?) -> Void = { _ in }
 
     private var calculation: SubsetCalculationEngine? {
         try? SubsetCalculationEngine(spec, selected: selected, now: Date())
@@ -36,7 +37,13 @@ struct SubsetSelectioniOSView: View {
                         Text("Recovery · \(item.recovery)")
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    #if os(macOS)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    #endif
                 }
+                #if os(macOS)
+                .toggleStyle(.switch)
+                #endif
                 .insetOptionSurface().disabled(!writable)
             }
             if let result = calculation {
@@ -66,6 +73,12 @@ struct SubsetSelectioniOSView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(Appearance.effect)
+        .onChange(
+            of: writable ? calculation.map { AnswerPayload.subset($0.answer) } : nil,
+            initial: true
+        ) {
+            offer($1)
+        }
     }
 
     private func value(_ quantity: MeasuredQuantity) -> String {

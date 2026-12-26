@@ -11,7 +11,14 @@ ROOT = Path(__file__).resolve().parent.parent
 ui_check = runpy.run_path(str(ROOT / "scripts/ui-check.py"))
 BUNDLE_ID = ui_check["MAC_BUNDLE_ID"]
 QUESTION = "Which interval should the availability report use?"
-GUI_SESSION = shutil.which("bombadil-run-in-gui-session")
+
+
+def required(tool):
+    return shutil.which(tool) or sys.exit(f"Missing: {tool}")
+
+
+GUI_SESSION = required("bombadil-run-in-gui-session")
+DRIVER = required("bombadil-macos")
 
 
 class App:
@@ -20,7 +27,7 @@ class App:
         no_t3 = home / "no-t3"
         no_t3.mkdir()
         environment = {"HOME": home, "CFFIXED_USER_HOME": home, "T3CODE_HOME": no_t3}
-        command = [GUI_SESSION, shutil.which("bombadil-macos"), "--arg", "-localServiceStopped"]
+        command = [GUI_SESSION, DRIVER, "--arg", "-localServiceStopped"]
         command += ["--arg", "YES"]
         for name, value in environment.items():
             command += ["--env", f"{name}={value}"]
@@ -29,8 +36,12 @@ class App:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
-        while self.state is None:
-            self.read()
+        try:
+            while self.state is None:
+                self.read()
+        except BaseException:
+            self.quit()
+            raise
 
     def read(self):
         line = self.driver.stdout.readline()
@@ -94,8 +105,7 @@ class App:
             (self.results / f"{name}.jpg").write_bytes(self.image)
 
     def quit(self):
-        self.send({"type": "terminate"})
-        self.driver.wait()
+        self.driver.communicate(b'{"type": "terminate"}\n')
 
 
 def pair(app, server, home):

@@ -64,13 +64,6 @@
             cache.canUndoClearRecentHistory
         }
 
-        public func recentAnswered(now: Date = Date()) -> RecentAnsweredHistory {
-            access(keyPath: \.projection)
-            let rows = InboxOrdering.project(cache, freshness: freshness, filter: filter,
-                                             now: now, draftNotices: draftNotices)
-            return InboxOrdering.recentAnswered(rows, cache: cache, now: now)
-        }
-
         public func clearRecentHistory(_ rows: [PendingDecisionSummary]) async throws {
             guard active else { throw CancellationError() }
             try await InboxActionController(engine: engine).clearRecentHistory(rows)
@@ -86,7 +79,7 @@
         public func request(for row: PendingDecisionSummary) throws -> DecisionRequest {
             let request = try currentRequest(for: row)
             guard request.revision.revision == row.expectedRevision
-            else { throw InboxError.invalidAction("stale revision") }
+            else { throw InboxError.invalidAction("This request changed. Refresh and review it.") }
             return request
         }
 
@@ -123,10 +116,6 @@
             }
         }
 
-        public func edit(_ draft: DraftDocument, viewport: DraftViewport, surface: UUID) throws {
-            try edit(draft, viewport: viewport, surface: surface) { $0 = draft }
-        }
-
         @discardableResult
         public func edit(
             _ base: DraftDocument,
@@ -135,7 +124,7 @@
             change: (inout DraftDocument) throws -> Void
         ) throws -> DraftDocument {
             guard editOwners[base.requestId] == surface else {
-                throw InboxError.invalidAction("read only")
+                throw InboxError.invalidAction("This request is being edited in another window.")
             }
             return try engine.drafts.edit(base, viewport: viewport, change: change).draft
         }

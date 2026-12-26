@@ -27,12 +27,11 @@ private func subset(
     let spec = try subset(["35.11", "0.19"])
     let time = spec.measurementTime.date
     let empty = try SubsetCalculationEngine(spec, selected: [], now: time)
-    #expect(empty.projected == "52.99")
+    #expect(empty.projection == "Up to 52.99 GiB")
     #expect(!empty.isStale && !empty.reachesTarget)
     #expect(empty.answer == SubsetAnswer(selectedItemIds: [], permittedAction: .recheck))
     let result = try SubsetCalculationEngine(spec, selected: ["0", "1"],
                                              now: time.addingTimeInterval(3600))
-    #expect(result.rawSelectedGainSum == "35.30")
     #expect(result.gain == "35.11")
     #expect(result.projection == "Up to 88.10 GiB")
     #expect(result.reachesTarget && result.isStale)
@@ -47,22 +46,22 @@ private func subset(
     let spec = try subset(["-1.5", "0.25", "-0.75"], baseline: "-2", target: "-3.5")
     let time = spec.measurementTime.date
     let all = try SubsetCalculationEngine(spec, selected: ["0", "1", "2"], now: time)
-    #expect(all.rawSelectedGainSum == "-2.00")
     #expect(all.gain == "-2.00")
-    #expect(all.projected == "-4.00")
+    #expect(all.projection == "Up to -4.00 GiB")
     #expect(!all.reachesTarget)
     let loss = try SubsetCalculationEngine(spec, selected: ["0"], now: time)
-    #expect(loss.projected == "-3.5")
+    #expect(loss.projection == "Up to -3.5 GiB")
     #expect(loss.reachesTarget)
     let gain = try SubsetCalculationEngine(spec, selected: ["1"], now: time)
-    #expect(gain.projected == "-1.75")
+    #expect(gain.projection == "Up to -1.75 GiB")
     #expect(gain.reachesTarget)
     let capped = try subset(["40", "-10"], baseline: "0", target: "30")
     let bounded = try SubsetCalculationEngine(capped, selected: ["0", "1"], now: time)
     #expect(bounded.gain == "30")
-    #expect(bounded.projected == "30")
+    #expect(bounded.projection == "Up to 30 GiB")
     #expect(try SubsetCalculationEngine(capped, selected: ["0"], now: time).gain == "35.11")
-    #expect(try SubsetCalculationEngine(capped, selected: ["1"], now: time).projected == "-10")
+    #expect(try SubsetCalculationEngine(capped, selected: ["1"], now: time).projection
+        == "Up to -10 GiB")
 }
 
 @Test func arbitraryScales() throws {
@@ -75,7 +74,7 @@ private func subset(
         let expected = "1." + digits.map(String.init).joined()
         let spec = try subset(gains, baseline: "1", target: "1.1", bounded: false)
         let result = try SubsetCalculationEngine(spec, selected: ["0", "1"], now: Date())
-        try check.assert(result.projected == expected)
+        try check.assert(result.projection == "Estimated \(expected) GiB")
         try check.assert(result.reachesTarget == (digits[0] >= 1))
         try check.assert(result.answer.permittedAction == .recheck)
     }
@@ -86,13 +85,13 @@ private func subset(
     let spec = try subset([tiny, "9223372036854775807", "0.01"],
                           baseline: "0.99", target: "9223372036854775807", bounded: false)
     let result = try SubsetCalculationEngine(spec, selected: ["0", "1", "2"], now: Date())
-    #expect(result.projected == "9223372036854775808" + tiny.dropFirst())
+    #expect(result.projection == "Estimated 9223372036854775808\(tiny.dropFirst()) GiB")
     #expect(result.reachesTarget)
 }
 
 @Test func emptySelectionIgnoresNegativeMaximumGain() throws {
     let spec = try subset([], baseline: "10", target: "10", maximumGain: "-1")
     let empty = try SubsetCalculationEngine(spec, selected: [], now: spec.measurementTime.date)
-    #expect(empty.projected == "10")
+    #expect(empty.projection == "Up to 10 GiB")
     #expect(empty.reachesTarget)
 }

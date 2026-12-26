@@ -167,7 +167,7 @@ struct IOSRequestReaderView: View {
         }
         .task(id: request.revision.expiresAt) {
             guard let expiry = request.revision.expiresAt else { return }
-            let remaining = expiry.instant.timeIntervalSinceNow
+            let remaining = expiry.date.timeIntervalSinceNow
             if remaining > 0 {
                 try? await Task.sleep(for: .seconds(remaining))
             }

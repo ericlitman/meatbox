@@ -90,7 +90,9 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
             let inbox = InboxStore(engine: engine)
             let surface = UUID()
             inbox.editHere(hidden.identity.requestId, surface: surface)
-            try inbox.edit(privateDraft, viewport: DraftViewport(), surface: surface)
+            try inbox.edit(privateDraft, viewport: DraftViewport(), surface: surface) {
+                $0 = privateDraft
+            }
             return inbox.draftNotices
         }
         try context.assert(draftNotices.isEmpty)

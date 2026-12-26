@@ -31,7 +31,6 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
 
     private init(idleState: @escaping @MainActor () -> MacUpdateIdleState) {
         self.idleState = idleState
-        controller = nil
         super.init()
         controller = SPUStandardUpdaterController(
             startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil

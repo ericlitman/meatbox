@@ -37,7 +37,7 @@ struct PermissionReviewiOSView: View {
         .font(Appearance.body)
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in
-            PermissionConfirmSheetiOSView(review: context.review) {
+            PermissionConfirmSheetView(review: context.review) {
                 submit(review)
             }
             .disabled(!phase.acceptsDecision)

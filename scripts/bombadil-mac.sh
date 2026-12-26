@@ -1181,6 +1181,8 @@ run_bombadil() {
 if [ "$MODE" != fuzz ]; then
   [ -f "$TRACE" ] || die "missing input trace: $TRACE"
   resolve_binaries
+  [ -x "$BOMBADIL_BIN" ] || die "bombadil CLI not found (pass --bombadil <path> or set BOMBADIL)"
+  [ -x "$DRIVER_BIN" ] || die "bombadil-macos driver not found (pass --driver <path> or set BOMBADIL_MACOS_DRIVER)"
   {
     read -r SPEC WEB MENU CGEVENT &&
       IFS= read -r FIXTURES_INBOX
@@ -1214,27 +1216,25 @@ if metadata.exists():
     inbox = meta.get("fixture_inbox") or ""
     if not isinstance(inbox, str) or any(c in inbox for c in "\0\n\r"):
         sys.exit("Invalid fixture inbox in run-meta.json")
-    if "gui_wrapper" in meta:
-        recorded = meta["gui_wrapper"]
-        if recorded is not None and not isinstance(recorded, str):
-            sys.exit("Invalid --gui-wrapper in run-meta.json")
-        if recorded is None and wrapper:
-            sys.exit("--gui-wrapper conflicts with run-meta.json, which recorded none")
-        if recorded is not None and (not wrapper or Path(wrapper).resolve() != Path(recorded)):
-            sys.exit(f"Pass --gui-wrapper {recorded} as recorded in run-meta.json")
-        if recorded is not None and not (Path(recorded).is_file()
-                                         and os.access(recorded, os.X_OK)):
-            sys.exit(f"Recorded --gui-wrapper is not executable: {recorded}")
-    if "app" in meta:
-        recorded = meta["app"]
-        if recorded is not None and not isinstance(recorded, str):
-            sys.exit("Invalid --app in run-meta.json")
-        if recorded is None and app:
-            sys.exit("--app conflicts with run-meta.json, which recorded none")
-        if recorded is not None and (not app or Path(app).resolve() != Path(recorded)):
-            sys.exit(f"Pass --app {recorded} as recorded in run-meta.json")
-        if recorded is not None and not Path(recorded).exists():
-            sys.exit(f"Recorded --app does not exist: {recorded}")
+    recorded = meta["gui_wrapper"]
+    if recorded is not None and not isinstance(recorded, str):
+        sys.exit("Invalid --gui-wrapper in run-meta.json")
+    if recorded is None and wrapper:
+        sys.exit("--gui-wrapper conflicts with run-meta.json, which recorded none")
+    if recorded is not None and (not wrapper or Path(wrapper).resolve() != Path(recorded)):
+        sys.exit(f"Pass --gui-wrapper {recorded} as recorded in run-meta.json")
+    if recorded is not None and not (Path(recorded).is_file()
+                                     and os.access(recorded, os.X_OK)):
+        sys.exit(f"Recorded --gui-wrapper is not executable: {recorded}")
+    recorded = meta["app"]
+    if recorded is not None and not isinstance(recorded, str):
+        sys.exit("Invalid --app in run-meta.json")
+    if recorded is None and app:
+        sys.exit("--app conflicts with run-meta.json, which recorded none")
+    if recorded is not None and (not app or Path(app).resolve() != Path(recorded)):
+        sys.exit(f"Pass --app {recorded} as recorded in run-meta.json")
+    if recorded is not None and not Path(recorded).exists():
+        sys.exit(f"Recorded --app does not exist: {recorded}")
 else:
     spec = inferred or requested
     web, menu, events = True, spec == "healthy", bool(int(clicks))

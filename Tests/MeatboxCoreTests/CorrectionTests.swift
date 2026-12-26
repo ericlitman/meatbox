@@ -215,6 +215,9 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     replacement.select(last)
     live.restore(replacement.draft)
     #expect(live.draft == replacement.draft)
+    let fresh = try #require(VisualAnnotationStore(request: choice)).draft
+    live.restore(fresh)
+    #expect(live.draft == fresh)
 }
 
 @Test func studyRecoveryKeepsThePrivateNoteBesideFeedback() throws {
@@ -303,4 +306,23 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     typed.seed(.respond("typed"), for: response)
     #expect(try typed.reply(for: answered(response, .respond("newer")), wrapUp: false)
         == .respond("typed"))
+}
+
+@Test func fixtureCorrectionNamesTheReplacedAnswer() async throws {
+    let path = contractRoot.appending(path: "fixtures/synthetic/decision-cards/inbox.json").path
+    let inbox = try FixtureInbox(path: path)
+    let request = try #require(await inbox.snapshot().requests.compactMap { row in
+        if case let .supported(value) = row {
+            value
+        } else {
+            nil
+        }
+    }.first { InteractionKind($0.interaction) == .response })
+    let submission = try AnswerSubmission.checked(.respond("first"), for: request)
+    let first = try await inbox.submit(PendingSubmission(operation: .answer(submission)))
+    #expect(first.event.supersedesEventId == nil)
+    let correction = AnswerCorrection(supersedesEventId: first.event.eventId,
+                                      submission: submission)
+    let second = try await inbox.submit(PendingSubmission(operation: .correct(correction)))
+    #expect(second.event.supersedesEventId == first.event.eventId)
 }

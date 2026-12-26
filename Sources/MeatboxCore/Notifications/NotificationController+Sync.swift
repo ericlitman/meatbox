@@ -63,7 +63,6 @@ public extension NotificationController {
         guard account == activeAccountId else { return }
         for event in delivered.values where event.accountId == account {
             policy.observe(event)
-            state.clientObservedAt = now()
         }
         let changes = NotificationPolicyEngine.reconciliation(
             cache: cache, freshness: freshness, accountId: account, delivered: delivered, now: now()
@@ -186,7 +185,6 @@ public extension NotificationController {
             return
         }
         policy.observe(event)
-        state.clientObservedAt = now()
         guard let store else {
             route = .unavailable(.refreshFailed)
             return

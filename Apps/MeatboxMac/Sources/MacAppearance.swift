@@ -6,8 +6,14 @@ extension Color {
 
     static func themed(_ resolve: @escaping @Sendable (DesignTokens) -> Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let value = resolve(DesignTokens(dark ? .dark : .light))
+            let match = appearance.bestMatch(from: [
+                .aqua, .darkAqua, .accessibilityHighContrastAqua,
+                .accessibilityHighContrastDarkAqua,
+            ])
+            let dark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+            let increased = match == .accessibilityHighContrastAqua
+                || match == .accessibilityHighContrastDarkAqua
+            let value = resolve(DesignTokens(dark ? .dark : .light, increasedContrast: increased))
             return NSColor(Color(sRGB: value))
         })
     }
@@ -18,7 +24,6 @@ enum Appearance {
     static let rowInset: CGFloat = 22
     static let inboxTile: CGFloat = 36
     static let historyPadding: CGFloat = 8
-    static let wideInset: CGFloat = 24
     static let target: CGFloat = 28
     static let actionHeight: CGFloat = 36
     static let mark: CGFloat = 32
@@ -30,9 +35,7 @@ enum Appearance {
         .size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width * 66
     static let detail = Color.themed { $0.detail }
     static let well = Color.themed { $0.card }
-    static let separator = Color.themed { $0.separator }
     static let problem = Color.themed { $0.problem }
-    static let hover = Color.themed { $0.hover }
     static let selection = Color.themed { $0.selection }
     static let question = Font.system(size: DesignTokens.question, weight: .semibold)
     static let inbox = Font.system(size: 17, weight: .semibold)

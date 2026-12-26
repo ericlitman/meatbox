@@ -5,15 +5,14 @@ import { createSoundscape } from './scene/soundscape'
 const audio = createSoundscape()
 const sound = document.querySelector('button')!
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
-function show(enabled: boolean) {
-  sound.setAttribute('aria-pressed', String(enabled))
-  sound.setAttribute('aria-label', enabled ? 'Mute sound' : 'Unmute sound')
+function toggle() {
+  sound.setAttribute('aria-pressed', String(!audio.toggle()))
 }
 function still() {
   sound.hidden = motion.matches
-  if (motion.matches && !audio.getState().muted) show(audio.toggle())
+  if (motion.matches && !audio.getState().muted) toggle()
 }
-sound.addEventListener('click', () => show(audio.toggle()))
+sound.addEventListener('click', toggle)
 motion.addEventListener('change', still)
 still()
 

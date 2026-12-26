@@ -1,3 +1,5 @@
+#[path = "support/push.rs"]
+mod push;
 mod support;
 
 use axum::{body::Body, http::StatusCode};
@@ -70,28 +72,7 @@ impl PushProvider for MockPushProvider {
 
 impl MockPushProvider {
     async fn inbox(self: &Arc<Self>) -> Inbox {
-        let dir = tempfile::tempdir().unwrap();
-        let service = Service::open_with_push_provider(
-            dir.path().into(),
-            "https://inbox.example".into(),
-            true,
-            Webhooks::PublicOnly,
-            self.clone(),
-        )
-        .await
-        .unwrap();
-        let owner = Client {
-            router: service.router(),
-            token: service.bootstrap_token.clone().unwrap(),
-        };
-        owner
-            .call("POST", "/projects", json!({"slug":"demo"}), 201)
-            .await;
-        Inbox {
-            service,
-            owner,
-            dir,
-        }
+        Inbox::with_push_provider(self.clone()).await
     }
 
     async fn drain(&self, inbox: &Inbox) -> Vec<(String, Value)> {
@@ -156,25 +137,6 @@ impl Client {
             200,
         )
         .await;
-    }
-
-    async fn issue(&self, kind: &str) -> (Self, String) {
-        let row = self
-            .call(
-                "POST",
-                "/credentials",
-                json!({"credentialKind":kind,
-            "allowAllProjects":true,"label":"device","allowedOperations":["*"]}),
-                201,
-            )
-            .await;
-        (
-            Self {
-                router: self.router.clone(),
-                token: row["token"].as_str().unwrap().into(),
-            },
-            row["credentialId"].as_str().unwrap().into(),
-        )
     }
 }
 
