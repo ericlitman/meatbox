@@ -34,6 +34,9 @@ private struct SampleContent: View {
     @State private var transcript: (source: SampleTranscript, text: String)?
     @State private var failed = false
     @State private var ready = false
+    @State private var expanded = false
+    @State private var loaded: SampleLoad?
+    @State private var players = EvidencePlayers()
     @State private var anchor: PlayheadAnchor?
     @State private var note = ""
     @State private var attempt = 0
@@ -64,7 +67,7 @@ private struct SampleContent: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if ready {
-                    controls(sample)
+                    playback(sample)
                 } else {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(sample.media.byteSize.value))
@@ -89,14 +92,22 @@ private struct SampleContent: View {
             }
         }
         .insetOptionSurface()
-        .task(id: SampleLoad(sample: source.sample, attempt: attempt)) { await load() }
+        .task(id: key) { await load() }
         .onChange(of: controller.state) { _, state in
             guard ready, state.moved, let session = source.session,
                   state.playheadMs != session.document.playheadMs(for: source.item),
                   !state.isPlaying || Date().timeIntervalSince(savedAt) >= 2 else { return }
             remember(state.playheadMs)
         }
-        .onDisappear { stop() }
+        .onDisappear {
+            guard !expanded else { return }
+            stop()
+            ready = false
+        }
+    }
+
+    private var key: SampleLoad {
+        SampleLoad(sample: source.sample, attempt: attempt)
     }
 
     private func remember(_ playheadMs: Int64) {
@@ -115,8 +126,11 @@ private struct SampleContent: View {
     }
 
     private func load() async {
+        let key = key
+        guard !ready || loaded != key else { return }
         stop()
         ready = false
+        expanded = false
         content = nil
         still = nil
         transcript = nil
@@ -138,8 +152,10 @@ private struct SampleContent: View {
             content = text
             still = image
             guard sample.presentation == .playback else { return }
-            let playback = try await MediaPlayerController.playback(sample, store: store,
-                                                                    refresh: attempt > 0)
+            let playback = try await MediaPlayerController.playback(
+                sample.media, mediaType: sample.mediaType, blind: sample.blind, store: store,
+                refresh: attempt > 0
+            )
             try Task.checkCancellation()
             let restoring = MediaPlaybackState(
                 playheadMs: source.session?.document.playheadMs(for: source.item) ?? 0,
@@ -147,6 +163,8 @@ private struct SampleContent: View {
             )
             try await controller.load(playback, title: source.title, blind: sample.blind,
                                       restoring: restoring)
+            players.byKey[source.item.id] = controller
+            loaded = key
             ready = true
         } catch {
             if !Task.isCancelled {
@@ -177,70 +195,28 @@ private struct SampleContent: View {
 }
 
 extension SampleContent {
-    @ViewBuilder private func controls(_ sample: Sample) -> some View {
+    @ViewBuilder private func playback(_ sample: Sample) -> some View {
         if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("video/") {
-            VideoSurface(player: controller.player) { point in
-                guard source.writable, anchor == nil, !controller.state.isPlaying else { return }
-                capture(point)
-            }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .accessibilityLabel(source.title)
-        }
-        if let duration = controller.state.durationMs, duration > 0 {
-            timeline(duration: duration, peaks: sample.peaks)
-        }
-        HStack {
-            Button("Back 10 seconds", systemImage: "gobackward.10") {
-                controller.skip(forward: false)
-            }
-            let playing = controller.state.isPlaying
-            Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
-                controller.state.isPlaying ? controller.pause() : controller.play()
-            }
-            Button("Forward 10 seconds", systemImage: "goforward.10") {
-                controller.skip(forward: true)
-            }
-            Picker("Speed", selection: Binding(get: { controller.state.selectedRate }, set: {
-                controller.rate($0)
-                rate = Double(controller.state.selectedRate)
-            })) {
-                ForEach(MediaPlaybackState.rates, id: \.self) { rate in
-                    Text("\(rate.formatted())×").tag(rate)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Spacer()
+                    ExpandButton { expanded = true }
                 }
-            }.pickerStyle(.menu)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(ReaderButton())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(source.title)
-    }
-
-    @ViewBuilder private func timeline(duration: Int64, peaks: [UInt8]?) -> some View {
-        if let peaks, !peaks.isEmpty {
-            Canvas { context, size in
-                let width = size.width / CGFloat(peaks.count)
-                for (index, value) in peaks.enumerated() {
-                    let height = CGFloat(value) / 255 * size.height
-                    let rect = CGRect(x: CGFloat(index) * width, y: (size.height - height) / 2,
-                                      width: width, height: height)
-                    context.fill(Path(rect), with: .color(.meatbox))
+                EvidenceWell {
+                    if !expanded {
+                        VideoPicture(controller: controller, label: source.title) { point in
+                            guard source.writable, anchor == nil, !controller.state.isPlaying
+                            else { return }
+                            capture(point)
+                        }
+                    }
                 }
             }
-            .frame(height: 44)
-            .accessibilityHidden(true)
+            .evidenceInspector(isPresented: $expanded, title: source.title) {
+                ExpandedPlayback(controller: controller, label: source.title, peaks: sample.peaks)
+            }
         }
-        Slider(value: Binding(get: { Double(controller.state.playheadMs) }, set: {
-            controller.scrub(Int64($0))
-        }), in: 0 ... Double(duration)) { Text("Seek") }
-        HStack {
-            Text(timestamp(controller.state.playheadMs))
-            Spacer()
-            Text(timestamp(duration))
-        }.font(Appearance.metadata).monospacedDigit()
-    }
-
-    private func timestamp(_ time: Int64) -> String {
-        playbackTime(UInt64(clamping: time))
+        PlaybackControls(controller: controller, label: source.title, peaks: sample.peaks)
     }
 
     private func capture(_ point: NormalizedPoint? = nil) {
@@ -255,11 +231,11 @@ extension SampleContent {
         let saved = source.session?.document.notes(for: [source.item]) ?? []
         ForEach(saved.indices, id: \.self) { index in
             let entry = saved[index]
-            Text((entry.playheadMs.map { timestamp(Int64($0.value)) + " · " } ?? "") + entry.text)
+            Text((entry.playheadMs.map { playbackTime($0.value) + " · " } ?? "") + entry.text)
         }
         if let anchor {
             if let time = anchor.playheadMs {
-                Text(timestamp(Int64(time.value))).monospacedDigit()
+                Text(playbackTime(time.value)).monospacedDigit()
             }
             TextField("Note", text: $note, axis: .vertical)
             Button("Save note") {

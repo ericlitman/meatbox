@@ -10,6 +10,8 @@ struct MacEvidenceView: View {
     let item: Attachment
     let workspace: MacWorkspace
     @Environment(\.evidencePlayers) private var players
+    @Environment(\.inspectingEvidence) private var inspecting
+    @AppStorage("playbackRate") private var rate = 1.0
     private var blind: Bool {
         request.blinded
     }
@@ -21,6 +23,8 @@ struct MacEvidenceView: View {
     @State private var player: AVPlayer?
     @State private var videoView: AVPlayerView?
     @State private var poster: CGImage?
+    @State private var aspectRatio = VideoGeometry.fallbackAspectRatio
+    @State private var controller: MediaPlayerController?
 
     var body: some View {
         if !heavyAttachmentsReady {
@@ -61,14 +65,24 @@ struct MacEvidenceView: View {
         .onChange(of: workspace.manualRefreshes) { failure = false }
         .onChange(of: item) {
             text = nil
-            player?.pause()
+            pause()
             player = nil
+            controller = nil
             videoView = nil
             poster = nil
             lease = nil
             failure = false
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            if !inspecting, !expanded {
+                pause()
+            }
+        }
+    }
+
+    private func pause() {
+        player?.pause()
+        controller?.rest()
     }
 
     private func load(_ content: PresentMedia) async {
@@ -81,21 +95,10 @@ struct MacEvidenceView: View {
             try Task.checkCancellation()
             text = preview.map { EvidenceText($0.text, item: item) }
             if type.hasPrefix("audio/") || type.hasPrefix("video/") {
-                let asset = AVURLAsset(
-                    url: file.url,
-                    options: [AVURLAssetOverrideMIMETypeKey: type]
-                )
-                let player = players?.byKey[item.contentKey]
-                    ?? AVPlayer(playerItem: AVPlayerItem(asset: asset))
-                if type.hasPrefix("video/"), !(player.currentTime().seconds > 0) {
-                    let frame = await Self.posterFrame(asset)
-                    try Task.checkCancellation()
-                    poster = frame
-                }
-                players?.byKey[item.contentKey] = player
-                self.player = player
-                if type.hasPrefix("video/") {
-                    videoView = makeVideoView(player)
+                if blind {
+                    try await loadBlind(content, from: media)
+                } else {
+                    try await loadSystem(file.url, type: type)
                 }
             }
             lease = file
@@ -104,6 +107,43 @@ struct MacEvidenceView: View {
                 failure = true
             }
         }
+    }
+
+    private func loadBlind(_ content: PresentMedia, from media: AttachmentStore) async throws {
+        if let known = players?.byKey[item.contentKey] {
+            controller = known
+            return
+        }
+        let playback = try await MediaPlayerController.playback(
+            content, mediaType: item.mediaType, blind: true, store: media, refresh: false
+        )
+        let controller = MacMediaPlayerController()
+        try await controller.load(playback, title: label, blind: true,
+                                  restoring: MediaPlaybackState(rate: Float(rate)))
+        try Task.checkCancellation()
+        players?.byKey[item.contentKey] = controller
+        self.controller = controller
+    }
+
+    private func loadSystem(_ file: URL, type: String) async throws {
+        let asset = AVURLAsset(url: file, options: [AVURLAssetOverrideMIMETypeKey: type])
+        let player = players?.system[item.contentKey]
+            ?? AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        if type.hasPrefix("video/") {
+            let shape = await asset.displayAspectRatio()
+            let started = player.timeControlStatus != .paused || player.currentTime().seconds > 0
+            let frame = started ? nil : await Self.posterFrame(asset)
+            try Task.checkCancellation()
+            aspectRatio = shape
+            poster = frame
+            videoView = makeVideoView(player)
+        }
+        players?.system[item.contentKey] = player
+        self.player = player
+    }
+
+    private var label: String {
+        item.visibleLabel(blind: blind)
     }
 
     private nonisolated static func posterFrame(_ asset: AVURLAsset) async -> CGImage? {
@@ -119,7 +159,9 @@ struct MacEvidenceView: View {
         }
         return try? await generator.image(at: .zero).image
     }
+}
 
+extension MacEvidenceView {
     @ViewBuilder private func evidence(_ file: URL) -> some View {
         let type = BlindMetadataSanitizer.mimeType(item.mediaType)
         if type.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
@@ -136,13 +178,16 @@ struct MacEvidenceView: View {
             } inspector: {
                 ScrollView { EvidenceTextView(content: text) }
             }
-        } else if let player, let current = player.currentItem {
-            playback(player)
+        } else if let current = (controller?.player ?? player)?.currentItem {
+            playback
                 .onReceive(current.publisher(for: \.status).receive(on: DispatchQueue.main)) {
-                    guard $0 == .failed, self.player === player else { return }
-                    player.pause()
+                    guard $0 == .failed else { return }
+                    expanded = false
+                    pause()
                     players?.byKey[item.contentKey] = nil
-                    self.player = nil
+                    players?.system[item.contentKey] = nil
+                    player = nil
+                    controller = nil
                     videoView = nil
                     lease = nil
                     failure = true
@@ -158,39 +203,52 @@ struct MacEvidenceView: View {
         }
     }
 
-    @ViewBuilder private func playback(_ player: AVPlayer) -> some View {
-        if let videoView {
+    @ViewBuilder private var playback: some View {
+        if let controller {
+            if BlindMetadataSanitizer.mimeType(item.mediaType).hasPrefix("video/") {
+                EvidencePreview(item: item, blind: blind, expanded: $expanded) {
+                    if !expanded {
+                        VideoPicture(controller: controller, label: label)
+                    }
+                } inspector: {
+                    ExpandedPlayback(controller: controller, label: label)
+                }
+                if !inspecting {
+                    controls(controller)
+                }
+            } else {
+                EvidenceHeading(item: item, blind: blind)
+                controls(controller)
+            }
+        } else if let player, let videoView {
             EvidencePreview(item: item, blind: blind, expanded: $expanded) {
                 if !expanded {
-                    video(videoView, player)
+                    video(videoView, player, controls: aspectRatio < 1 ? .minimal : .inline)
                 }
             } inspector: {
-                video(videoView, player).onDisappear { player.pause() }
+                video(videoView, player, controls: .inline)
             }
         } else {
             EvidenceHeading(item: item, blind: blind)
-            if blind {
-                transport(player)
-            } else {
-                VideoPlayer(player: player).frame(minHeight: 140)
-            }
+            VideoPlayer(player: player).frame(minHeight: 140)
         }
+    }
+
+    private func controls(_ controller: MediaPlayerController) -> some View {
+        PlaybackControls(controller: controller, label: label)
+            .padding(.horizontal, 12).padding(.bottom, 12)
     }
 
     private func makeVideoView(_ player: AVPlayer) -> AVPlayerView {
         let view = AVPlayerView()
-        if blind {
-            view.controlsStyle = .none
-            view.showsFullScreenToggleButton = false
-            view.allowsPictureInPicturePlayback = false
-            view.updatesNowPlayingInfoCenter = false
-        }
         view.player = player
         view.autoresizingMask = [.width, .height]
         return view
     }
 
-    @ViewBuilder private func video(_ view: AVPlayerView, _ player: AVPlayer) -> some View {
+    @ViewBuilder private func video(
+        _ view: AVPlayerView, _ player: AVPlayer, controls: AVPlayerViewControlsStyle
+    ) -> some View {
         if let poster {
             Button {
                 self.poster = nil
@@ -204,21 +262,10 @@ struct MacEvidenceView: View {
                     }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(blind ? "Play sample" : "Play \(item.displayLabel)")
+            .accessibilityLabel("Play \(item.displayLabel)")
         } else {
-            VStack {
-                EvidenceVideoView(view: view)
-                if blind {
-                    transport(player)
-                }
-            }
-        }
-    }
-
-    private func transport(_ player: AVPlayer) -> some View {
-        HStack {
-            Button("Play") { replay(player) }
-            Button("Pause") { player.pause() }
+            EvidenceVideoView(view: view, controls: controls)
+                .aspectRatio(aspectRatio, contentMode: .fit)
         }
     }
 
@@ -251,10 +298,12 @@ struct MacEvidenceView: View {
 
 private struct EvidenceVideoView: NSViewRepresentable {
     let view: AVPlayerView
+    let controls: AVPlayerViewControlsStyle
 
     func makeNSView(context _: Context) -> NSView {
         let container = NSView()
         view.removeFromSuperview()
+        view.controlsStyle = controls
         view.frame = container.bounds
         container.addSubview(view)
         return container

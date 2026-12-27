@@ -53,7 +53,10 @@ struct VideoSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ surface: Surface, context _: Context) {
-        (surface.layer as? AVPlayerLayer)?.player = player
+        if let video = surface.layer as? AVPlayerLayer {
+            video.videoGravity = .resizeAspect
+            video.player = player
+        }
         surface.select = select
     }
 }

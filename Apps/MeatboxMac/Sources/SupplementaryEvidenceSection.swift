@@ -128,14 +128,22 @@ struct EvidenceHeading: View {
             }
             Spacer(minLength: 0)
             if let expand {
-                Button("Expand", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
-                    .buttonStyle(ReaderButton(link: true))
-                    .fixedSize()
+                ExpandButton(action: expand)
             }
         }
         .font(Appearance.section)
         .padding(.horizontal, selection == nil ? 0 : 12)
         .padding(.vertical, selection == nil ? 0 : 4)
+    }
+}
+
+struct ExpandButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Expand", systemImage: "arrow.up.left.and.arrow.down.right", action: action)
+            .buttonStyle(ReaderButton(link: true))
+            .fixedSize()
     }
 }
 
@@ -273,7 +281,7 @@ struct EvidenceLoading: View {
     }
 }
 
-private struct EvidenceWell<Preview: View>: View {
+struct EvidenceWell<Preview: View>: View {
     var fitsText = false
     @ViewBuilder let preview: () -> Preview
     @Environment(\.briefHeight) private var height
