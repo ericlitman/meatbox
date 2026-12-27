@@ -36,9 +36,8 @@ struct NotchMotion {
     let target: State
     let bounds: CGRect
     let moving: Bool
-    var began = CACurrentMediaTime()
+    var clock: NotchMotionClock
     private let spring: Spring
-    private let duration: TimeInterval
     private let replacingShadow: Bool
 
     init(
@@ -80,7 +79,8 @@ struct NotchMotion {
             settle(shape.topRadius - origin.shape.topRadius, origin.topVelocity, epsilon: pixel)
         )
         moving = settling > 0
-        duration = layout.reduced ? 0.1 : max(settling, settle(1, 0, epsilon: 0.004))
+        let duration = layout.reduced ? 0.1 : max(settling, settle(1, 0, epsilon: 0.004))
+        clock = NotchMotionClock(duration: duration)
         let reach = CGSize(
             width: Self.excursion(spring, distance: width, velocity: origin.velocity.width,
                                   until: duration),
@@ -110,8 +110,7 @@ struct NotchMotion {
     }
 
     func sample(at time: TimeInterval) -> State? {
-        let elapsed = max(0, time - began)
-        guard elapsed < duration else { return nil }
+        guard let elapsed = clock.elapsed(at: time) else { return nil }
         var state = start
         func component(
             _ from: CGFloat, _ destination: CGFloat, _ velocity: CGFloat
@@ -138,7 +137,7 @@ struct NotchMotion {
                 start.shape.topRadius, target.shape.topRadius, start.topVelocity
             )
         }
-        let progress = layout.reduced ? elapsed / duration :
+        let progress = layout.reduced ? elapsed / clock.duration :
             min(1, max(0, spring.value(target: 1.0, time: elapsed)))
         state.content += (target.content - start.content) * progress
         state.outgoing += (target.outgoing - start.outgoing) * progress
@@ -174,7 +173,6 @@ extension NotchPanel {
     func startLink() {
         guard let contentView else { return }
         let link = contentView.displayLink(target: self, selector: #selector(tick(_:)))
-        motion?.began = CACurrentMediaTime()
         driver = link
         link.add(to: .main, forMode: .common)
     }
@@ -186,7 +184,9 @@ extension NotchPanel {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        guard link === driver, let motion else { return }
+        guard link === driver else { return }
+        motion?.clock.start(at: link.timestamp)
+        guard let motion else { return }
         if let state = motion.sample(at: link.targetTimestamp) {
             draw(state, transition: motion)
         } else {
