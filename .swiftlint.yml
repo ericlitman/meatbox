@@ -13,3 +13,8 @@ custom_rules:
     regex: '(?s)^( *)List(?:\([^\n]*\))? \{\n.*?\n\1\}(?:(?!\n {0,3}\}).)*?\n\1 *\.onScrollPhaseChange'
     message: A macOS List never reports user scrolling to onScrollPhaseChange.
     severity: error
+  automatic_click_through:
+    name: Automatic click-through
+    regex: 'ignoresMouseEvents\s*=(?!=|\s*true\b)'
+    message: A window that ever sets this to anything but true takes clicks on its transparent parts.
+    severity: error
