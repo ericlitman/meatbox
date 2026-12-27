@@ -6,3 +6,10 @@ excluded:
   - .build
   - DerivedData
   - target
+custom_rules:
+  mac_list_scroll_phase:
+    name: Mac List scroll phase
+    included: 'Apps/MeatboxMac/Sources/.*\.swift'
+    regex: '(?s)^( *)List(?:\([^\n]*\))? \{\n.*?\n\1\}(?:(?!\n {0,3}\}).)*?\n\1 *\.onScrollPhaseChange'
+    message: A macOS List never reports user scrolling to onScrollPhaseChange.
+    severity: error
