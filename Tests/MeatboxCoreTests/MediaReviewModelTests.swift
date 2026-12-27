@@ -11,12 +11,6 @@ private func rates() throws -> RateSpec {
     return try #require(specs.first)
 }
 
-private struct Offline: DraftTransport {
-    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
-        throw URLError(.notConnectedToInternet)
-    }
-}
-
 private func rateRequest() throws -> DecisionRequest {
     try #require(mixedRequests().first {
         if case .rate = $0.interaction {
@@ -38,7 +32,7 @@ private func blank() throws -> DraftDocument {
     defer { try? FileManager.default.removeItem(at: root) }
     let store = DraftFileStore(account: AccountDirectory(root: root,
                                                          accountId: request.authority.recipientId))
-    let sync = DraftSyncCoordinator(store: store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: store, transport: OfflineDraftTransport())
     let first = try DraftSession(request: request, store: store, sync: sync)
     let second = try DraftSession(request: request, store: store, sync: sync)
     second.update { document in

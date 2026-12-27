@@ -85,7 +85,7 @@ struct AnswerDestinationTests {
              project: "harbor",
              answered: "storage",
              expected: .request("verify")),
-        Case("project filter returns to inbox when no matching request remains",
+        Case("project filter falls back to unfiltered successor when no matching request remains",
              project: "harbor",
              answered: "storage",
              alsoClosed: ["verify"],
@@ -336,14 +336,12 @@ extension AnswerDestinationTests {
     private func destination(
         _ earlierRequests: [DecisionRequest], _ laterRequests: [DecisionRequest], answered: String,
         filter: InboxFilter = InboxFilter(),
-        earlierMutation: (inout InboxCache) -> Void = { _ in },
         laterMutation: (inout InboxCache) -> Void = { _ in }
     ) throws -> AnswerDestination {
         let account = try #require(earlierRequests.first?.authority.recipientId)
         let now = try Timestamp("2026-06-10T12:00:00Z").date
         var earlierCache = InboxCache()
         try earlierCache.reset(snapshot(earlierRequests), account: account)
-        earlierMutation(&earlierCache)
         var laterCache = InboxCache()
         try laterCache.reset(snapshot(laterRequests), account: account)
         laterMutation(&laterCache)

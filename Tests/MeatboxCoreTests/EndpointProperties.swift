@@ -193,21 +193,7 @@ final class StubServer: Sendable {
     }
 
     func start() async throws -> URL {
-        let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
-            listener.stateUpdateHandler = { [listener] state in
-                switch state {
-                case .ready:
-                    listener.stateUpdateHandler = nil
-                    continuation.resume(with: Result { try #require(listener.port) })
-                case let .failed(error):
-                    listener.stateUpdateHandler = nil
-                    continuation.resume(throwing: error)
-                default: break
-                }
-            }
-            listener.start(queue: .global())
-        }
-        return try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        try await listener.startOnLoopback()
     }
 }
 

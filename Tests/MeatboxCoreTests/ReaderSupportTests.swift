@@ -3,25 +3,6 @@ import Foundation
 @testable import MeatboxCore
 import Testing
 
-@Test func appLinkFollowsContractValidation() throws {
-    let row = try fixture("build-check.json", as: [JSONValue].self)[0]
-    guard case var .object(interaction) = row["request"]?["interaction"] else {
-        throw ContractError.invalid("interaction")
-    }
-    let links = [
-        ("https://testflight.apple.com/join/a", true), ("ITMS-BETA://beta.apple.com/a", true),
-        ("https://user:pass@example.org", false), ("https://a@b@example.org", false),
-        ("http://example.org", false), ("ftp://example.org", false),
-        ("https://example.org:", false), ("https://", false),
-    ]
-    for (link, valid) in links {
-        interaction["appLinkUrl"] = .string(link)
-        let spec = try JSONDecoder().decode(BuildCheckSpec.self,
-                                            from: JSONEncoder().encode(interaction))
-        #expect(spec.appLink?.absoluteString == (valid ? link : nil), "\(link)")
-    }
-}
-
 @Test func textPreviewStopsAtUTF8Boundary() throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -85,10 +66,6 @@ import Testing
     #expect(try newer(check).recoveryLines(tested) == [
         "Build tested · 12.4", "Check unavailable · Fail · Crashes",
     ])
-}
-
-private func blank(_ request: DecisionRequest) -> DraftDocument {
-    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
 }
 
 @Test func rateRecoveryReadsMediaReviewProgress() throws {

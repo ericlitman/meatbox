@@ -54,9 +54,7 @@ struct BackgroundNotificationSyncTests {
             finished = true
             return result
         }
-        while center.heldBadge == nil {
-            await Task.yield()
-        }
+        try await waitUntil("the badge update to be held") { center.heldBadge != nil }
         for _ in 0 ..< 100 {
             await Task.yield()
         }
