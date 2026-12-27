@@ -5,16 +5,14 @@ public struct ProjectMark: Equatable, Sendable {
     public let initials: String
     public let paletteIndex: Int
 
-    public init(id: ProjectId, name: String, initials: String? = nil, paletteIndex: Int? = nil) {
+    public init(id: ProjectId, name: String) {
         self.name = name
         let words = name.split(whereSeparator: \.isWhitespace)
-        self
-            .initials = String((initials ?? String(words.compactMap(\.first)).uppercased())
-                .prefix(2))
+        initials = String(String(words.compactMap(\.first)).uppercased().prefix(2))
         let hash = id.stringValue.utf8.reduce(UInt64(14_695_981_039_346_656_037)) {
             ($0 ^ UInt64($1)) &* 1_099_511_628_211
         }
-        self.paletteIndex = paletteIndex ?? Int(hash % 8)
+        paletteIndex = Int(hash % 8)
     }
 }
 
@@ -192,7 +190,6 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let receivedAt: Timestamp
     public let updatedAt: Timestamp
     public let expiresAt: Timestamp?
-    public let evidenceAsOf: Timestamp?
     public let status: InboxStatus
     public let settledAt: Timestamp
     public let settledIdentity: SettledReceiptIdentity?
@@ -234,7 +231,6 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         updatedAt = revision.updatedAt
         expiresAt = revision.expiresAt
         let attachments = request.blinded ? [] : request.evidence.attachments
-        evidenceAsOf = attachments.compactMap(\.asOf).max()
         searchFields = [title, copy.question, copy.projectDisplay, projectId.stringValue,
                         summary ?? ""] + attachments.compactMap(\.label) + request.searchableAnswer
         self.draftNotice = draftNotice

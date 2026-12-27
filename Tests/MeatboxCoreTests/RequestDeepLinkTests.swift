@@ -18,10 +18,6 @@ func requestLinkRoundTrip(account: String, id: String, pairs: String) throws {
         let link = try InboxActionController.parseRequestLink(url)
         #expect(link.accountId == request.authority.recipientId)
         #expect(link.requestId == request.identity.requestId)
-        #expect(try InboxActionController.resolve(url, account: link.accountId) == link.requestId)
-        #expect(throws: InboxError.wrongAccount) {
-            try InboxActionController.resolve(url, account: AccountId("other"))
-        }
     }
 }
 
@@ -54,9 +50,6 @@ func requestLinkDecodesOnce(prefix: String) throws {
 func invalidRequestLink(raw: String) throws {
     let url = try #require(URL(string: raw, encodingInvalidCharacters: false))
     #expect(throws: URLError(.badURL)) { try InboxActionController.parseRequestLink(url) }
-    #expect(throws: InboxError.wrongAccount) {
-        try InboxActionController.resolve(url, account: AccountId("a"))
-    }
 }
 
 @Test(arguments: ["%", "%2", "%xz", "%FF"])

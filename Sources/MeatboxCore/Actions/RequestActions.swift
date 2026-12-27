@@ -102,10 +102,11 @@ public struct AskBackComposerModel: Equatable, Sendable {
 
     public func preview(for request: DecisionRequest) throws -> [Attachment] {
         guard !request.blinded || (anchors.isEmpty && marks.isEmpty) else {
-            throw InboxError.invalidAction("blind evidence")
+            throw InboxError.invalidAction("Files can’t be shared from a blind review.")
         }
         let shared = request.evidence.attachments.filter { anchors.contains($0.id) }
-        guard shared.count == anchors.count else { throw InboxError.invalidAction("anchors") }
+        guard shared.count == anchors.count
+        else { throw InboxError.invalidAction("An attached file is no longer available.") }
         return shared
     }
 }
@@ -202,7 +203,7 @@ public struct InboxActionController: Sendable {
 
     public func answer(_ payload: AnswerPayload, for request: DecisionRequest) async throws {
         guard InteractionKind(request.interaction) != .permission else {
-            throw InboxError.invalidAction("live confirmation")
+            throw InboxError.invalidAction("Refresh and confirm this permission again.")
         }
         let answer = try AnswerSubmission.checked(payload, for: request)
         try await engine.enqueue(PendingSubmission(operation: .answer(answer)), request: request)
@@ -212,7 +213,9 @@ public struct InboxActionController: Sendable {
         guard case let .permission(spec) = request.interaction,
               let expires = request.revision.expiresAt
         else {
-            throw InboxError.invalidAction("permission")
+            throw InboxError.invalidAction(
+                "This permission can’t be confirmed. Refresh and try again."
+            )
         }
         let approval = Approval(batchId: spec.batchId, batchRevision: spec.batchRevision,
                                 batchDigest: spec.batchDigest, totalCap: spec.totalCap,
@@ -231,7 +234,7 @@ public struct InboxActionController: Sendable {
         guard request.canChangeAnswer(at: Date()), let old = request.recordedAnswer,
               request.changesAnswer(payload)
         else {
-            throw InboxError.invalidAction("not correctable")
+            throw InboxError.invalidAction("This answer can’t be changed.")
         }
         let answer = try AnswerSubmission.checked(payload, for: request.updating(.open))
         let correction = AnswerCorrection(supersedesEventId: old.eventId, submission: answer)
@@ -251,7 +254,7 @@ public struct InboxActionController: Sendable {
               request.revision.expiresAt.map({ $0.date > Date() }) != false,
               ContractCompatibility.checkWriteSupport(request).isEmpty
         else {
-            throw InboxError.invalidAction("clarification")
+            throw InboxError.invalidAction("This question can’t be sent. Refresh and try again.")
         }
         _ = try message.preview(for: request)
         let question = ClarificationQuestion(requestId: request.identity.requestId,
@@ -268,7 +271,7 @@ public struct InboxActionController: Sendable {
               request.revision.expiresAt.map({ $0.date > Date() }) != false,
               ContractCompatibility.checkWriteSupport(request).isEmpty
         else {
-            throw InboxError.invalidAction("stop waiting")
+            throw InboxError.invalidAction("This request is no longer waiting for a reply.")
         }
         let pending = try PendingSubmission(operation: .stopWaiting(
             request.identity.requestId, request.revision.revision,
@@ -331,13 +334,6 @@ public struct InboxActionController: Sendable {
         }
         guard let raw = fragment ?? query else { throw URLError(.badURL) }
         return try RequestDeepLink(pairs: raw)
-    }
-
-    public static func resolve(_ url: URL, account: AccountId) throws -> RequestId {
-        guard let link = try? parseRequestLink(url), link.accountId == account else {
-            throw InboxError.wrongAccount
-        }
-        return link.requestId
     }
 
     public func ensureConversation(for requestId: RequestId) async throws -> URL {

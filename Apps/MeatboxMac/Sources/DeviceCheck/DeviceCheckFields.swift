@@ -33,7 +33,7 @@ struct BuildEntry: View {
                 }
             }
             #if os(iOS)
-                if let link = engine.spec.testFlightLink {
+                if let link = engine.spec.appLink {
                     Link(destination: link) {
                         Text("Open in TestFlight").multilineTextAlignment(.leading)
                     }

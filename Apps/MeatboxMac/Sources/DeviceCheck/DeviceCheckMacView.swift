@@ -137,18 +137,24 @@ private struct CheckImage: View {
     let media: PresentMedia
     let store: AttachmentStore
     @State private var image: NSImage?
+    @State private var failed = false
 
     var body: some View {
         Group {
             if let image {
                 Image(nsImage: image).resizable().scaledToFit()
                     .opensImage("Screenshot", source: .media(media, store))
-            } else {
+            } else if failed {
                 Text("Screenshot unavailable")
+            } else {
+                ProgressView("Loading screenshot")
             }
         }.task(id: media) {
-            guard let bytes = try? await store.data(for: media) else { return }
-            image = NSImage(data: bytes)
+            failed = false
+            let bytes = try? await store.data(for: media)
+            guard !Task.isCancelled else { return }
+            image = bytes.flatMap { NSImage(data: $0) }
+            failed = image == nil
         }
     }
 }

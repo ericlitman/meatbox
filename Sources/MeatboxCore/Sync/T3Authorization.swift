@@ -110,6 +110,17 @@
         }
 
         public static func authorize(
+            _ server: T3Server, open: @escaping @Sendable (URL) async throws -> Void
+        ) async throws -> T3Grant {
+            try await T3Callback.listen { redirect, callback in
+                try await authorize(server, redirect: redirect) { url in
+                    try await open(url)
+                    return try await callback()
+                }
+            }
+        }
+
+        private static func authorize(
             _ server: T3Server,
             redirect: URL,
             open: @Sendable (URL) async throws -> URL

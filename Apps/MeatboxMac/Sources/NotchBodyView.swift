@@ -102,10 +102,4 @@ final class NotchBodyView: NSView {
         }
         return self
     }
-
-    static func outline(
-        in rect: CGRect, ear: CGFloat, bottomRadius: CGFloat, topRadius: CGFloat
-    ) -> CGPath {
-        NotchGeometry.outline(in: rect, ear: ear, bottomRadius: bottomRadius, topRadius: topRadius)
-    }
 }

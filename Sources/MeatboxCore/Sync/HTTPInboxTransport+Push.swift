@@ -28,7 +28,8 @@ extension HTTPInboxTransport: PushInboxTransport {
     public func setActiveReview(_ requestId: RequestId?, ttlSeconds: Int = 120) async throws {
         let body: Data
         if let requestId {
-            guard (1 ... 120).contains(ttlSeconds) else { throw InboxError.invalidAction("lease") }
+            guard (1 ... 120).contains(ttlSeconds)
+            else { throw InboxError.invalidAction("This review can’t be marked active.") }
             body = try JSONSerialization.data(withJSONObject: [
                 "requestId": requestId.stringValue, "ttlSeconds": ttlSeconds,
             ])

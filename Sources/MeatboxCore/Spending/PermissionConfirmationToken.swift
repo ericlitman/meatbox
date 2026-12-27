@@ -65,7 +65,8 @@ public final class PermissionReviewSession: Identifiable {
     ) throws -> DecisionRequest {
         defer { dismiss() }
         update(current, now: now)
-        guard active, issued == token else { throw InboxError.invalidAction("live confirmation") }
+        guard active, issued == token
+        else { throw InboxError.invalidAction("Refresh and confirm this permission again.") }
         return token.review.request
     }
 

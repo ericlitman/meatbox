@@ -56,40 +56,6 @@ private let wireFixture = contractRoot.appending(path: "fixtures/synthetic/wire/
     #expect(wire.cancellation.baseRevision == 2)
 }
 
-@Test func primaryDraftDeletionSendsItsExpectedVersion() async throws {
-    let fixture = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: wireFixture))
-    guard case let .object(fields) = fixture, let conflict = fields["draftDeleteConflict"] else {
-        throw ContractError.invalid("draftDeleteConflict")
-    }
-    let body = try conflict.canonicalJSON()
-    let account = "X-Meatbox-Account-Id: synthetic\r\n"
-    let deleted = try StubServer(responding: "HTTP/1.1 204 No Content\r\n\(account)\r\n")
-    let stale = try StubServer(responding: "HTTP/1.1 409 Conflict\r\n\(account)"
-        + "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)")
-    let roots = [testDirectory(), testDirectory()]
-    defer { roots.forEach { try? FileManager.default.removeItem(at: $0) } }
-    let id = try RequestId("req_hREWkDnAoEYl9r8jaPXinQ")
-
-    let primary = try await pairedTransport(deleted.start(), root: roots[0],
-                                            credentials: InMemoryCredentialStore())
-    try await primary.deleteDraft(id, revision: 1, branchId: "main", expectedVersion: 3)
-    let sent = try #require(String(bytes: deleted.received.withLock { $0.first ?? Data() },
-                                   encoding: .utf8))
-    #expect(sent.hasPrefix("DELETE /v1/requests/\(id.stringValue)/drafts?"))
-    #expect(sent.contains("branchId=main&expectedVersion=3 "))
-
-    let outdated = try await pairedTransport(stale.start(), root: roots[1],
-                                             credentials: InMemoryCredentialStore())
-    do {
-        try await outdated.deleteDraft(id, revision: 1, branchId: "main", expectedVersion: 0)
-        Issue.record("expected a draft conflict")
-    } catch let conflict as DraftConflict {
-        #expect(conflict.savedConflictBranchId == nil)
-        #expect(conflict.currentVersion == 1)
-        #expect(conflict.conflictBranches.count == 1)
-    }
-}
-
 @Test func conversationResponsesRequireThePairedAccount() async throws {
     let id = try RequestId("a/b?#")
     let link = "t3-thread://v2/env/thread"

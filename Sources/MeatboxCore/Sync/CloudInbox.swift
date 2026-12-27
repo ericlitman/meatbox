@@ -281,7 +281,7 @@ public actor CloudInboxTransport: RelayTransport, PushInboxTransport, LiveSyncTr
     }
 
     public func submit(_: PendingSubmission) throws -> SubmissionReceipt {
-        throw InboxError.invalidAction("relayed")
+        throw InboxError.invalidAction("This answer is sent through iCloud.")
     }
 
     public func send(_ pending: PendingSubmission) async throws {

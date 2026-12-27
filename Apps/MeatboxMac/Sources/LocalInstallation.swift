@@ -84,14 +84,16 @@ enum LocalInstallation {
         throw PairingProblem.unreachable
     }
 
-    static func skill(_ command: String, binary: URL) throws {
-        let task = Process()
-        task.executableURL = binary
-        task.arguments = [command]
-        task.standardOutput = FileHandle.nullDevice
-        try task.run()
-        task.waitUntilExit()
-        guard task.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    static func skill(_ command: String, binary: URL) async throws {
+        try await Task.detached {
+            let task = Process()
+            task.executableURL = binary
+            task.arguments = [command]
+            task.standardOutput = FileHandle.nullDevice
+            try task.run()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }.value
     }
 
     enum UpdateOutcome: String, Decodable {

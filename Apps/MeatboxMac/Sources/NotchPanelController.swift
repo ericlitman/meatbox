@@ -140,7 +140,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             Task {
                 guard self.active, self.surface.page == page,
                       !self.surface.workspace.joining else { return }
-                await controller.visitInbox()
+                await controller.reconnect()
             }
         }
     }

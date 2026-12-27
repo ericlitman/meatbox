@@ -302,7 +302,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(controller.state.capability == nil)
     await controller.reconnect()
     #expect(harness.center.prompts == 1)
-    await controller.visitInbox()
+    await controller.reconnect()
     #expect(harness.center.prompts == 1)
     #expect(harness.center.registrations == 1)
     await controller.didRegister(Data([7]))
@@ -366,7 +366,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     harness.center.determined = false
     harness.center.foreground = false
     await harness.controller.reconnect()
-    await harness.controller.visitInbox()
+    await harness.controller.reconnect()
     #expect(harness.center.prompts == 0)
     #expect(harness.center.registrations == 0)
     harness.center.foreground = true

@@ -85,6 +85,14 @@ func supplementaryVisualEvidenceReservesPreview(type: String) throws {
     #expect(height == 200)
 }
 
+@Test(arguments: [
+    ("text/html", true), ("image/png", true), ("video/mp4", true),
+    ("Video/MP4; codecs=avc1", true), ("audio/mpeg", false), ("text/plain", false),
+])
+func visualAttachments(type: String, expected: Bool) throws {
+    #expect(try image("file", type: type).isVisual == expected)
+}
+
 @Test(arguments: ["text/plain", "text/markdown", "text/x-markdown"])
 func supplementaryTextUsesOrdinaryHeight(type: String) throws {
     let file = try image("notes", type: type)

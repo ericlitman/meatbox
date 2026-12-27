@@ -43,7 +43,7 @@ struct MacEditor {
     }
 
     var expired: Bool {
-        request.revision.expiresAt.map { $0.instant <= Date() } == true
+        request.revision.expiresAt.map { $0.date <= Date() } == true
     }
 
     var writable: Bool {
@@ -165,19 +165,12 @@ struct MacEditor {
     }
 
     func send() {
-        guard surface.selection == id, writable,
-              review.replyFiles.ready(review.document, for: request) else { return }
-        guard !embedsSubmission else {
-            let (answer, correcting) = (review.primary, review.correcting)
-            guard let answer else { return }
-            Task {
-                await review.studySession?.flush()
-                submit(answer, correcting: correcting)
-            }
-            return
-        }
-        if let answer {
-            submit(answer, correcting: review.correcting)
+        guard surface.selection == id, writable, let answer else { return }
+        let correcting = review.correcting
+        guard embedsSubmission else { return submit(answer, correcting: correcting) }
+        Task {
+            await review.studySession?.flush()
+            submit(answer, correcting: correcting)
         }
     }
 

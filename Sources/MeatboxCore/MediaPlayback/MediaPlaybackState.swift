@@ -47,6 +47,19 @@ public struct MediaPlaybackState: Equatable, Sendable {
     }
 }
 
+public enum VideoGeometry {
+    public static let fallbackAspectRatio: CGFloat = 16 / 9
+
+    public static func aspectRatio(
+        naturalSize: CGSize, preferredTransform: CGAffineTransform
+    ) -> CGFloat {
+        guard naturalSize.width > 0, naturalSize.height > 0 else { return fallbackAspectRatio }
+        let shown = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        let ratio = shown.width / shown.height
+        return ratio.isFinite && ratio > 0 ? ratio : fallbackAspectRatio
+    }
+}
+
 extension MediaCount {
     init(milliseconds: Int64) {
         value = UInt64(max(0, milliseconds))

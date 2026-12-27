@@ -34,14 +34,13 @@ struct ConversationLink: View {
             .disabled(launching)
             .task(id: launching) {
                 guard launching, let launch else { return }
-                let requestId = request.identity.requestId
                 do {
                     let url = try await launch()
-                    guard !Task.isCancelled, request.identity.requestId == requestId else { return }
+                    guard !Task.isCancelled else { return }
                     await open(url)
                 } catch is CancellationError {
                 } catch {
-                    guard !Task.isCancelled, request.identity.requestId == requestId else { return }
+                    guard !Task.isCancelled else { return }
                     launchError = message(for: error)
                 }
                 if !Task.isCancelled {

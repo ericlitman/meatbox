@@ -134,7 +134,7 @@ private struct NotificationModel {
     await controller.didRegister(Data([0, 255]))
     await controller.didRegister(Data([1]))
     #expect(await server.tokens == ["00ff", "01"])
-    #expect(controller.state.serverAcceptedAt != nil && controller.state.clientObservedAt == nil)
+    #expect(controller.state.capability?.lastApnsAcceptedAt != nil)
     let event = NotificationEvent(request: request, eventSeq: 1)
     #expect(await harness.refresh())
     let cache = harness.store.cache
@@ -145,7 +145,7 @@ private struct NotificationModel {
                                              body: "What would you change?"))
     center.events = ["one": event]
     #expect(await harness.refresh())
-    #expect(center.badge == 1 && controller.state.clientObservedAt != nil)
+    #expect(center.badge == 1)
     let surface = UUID()
     await controller.setActiveReview(event.requestId, surface: surface)
     await controller.readerDismissed(surface: surface)

@@ -189,7 +189,7 @@ struct MacRequestReaderView: View {
             .padding(.vertical, 16)
             .readerTypography(scheme)
             .readerContent()
-            .environment(\.evidencePlayers, players)
+            .evidencePlayback(players)
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
@@ -246,8 +246,9 @@ struct MacDecisionHeader: View {
             IdentityHeader(request: request)
             let permission = InteractionKind(request.interaction) == .permission
             if let expiry = request.revision.expiresAt, !permission {
-                let verb = expiry.instant <= .now ? "Expired" : "Expires"
-                Label("\(verb) \(expiry.local)", systemImage: "clock").monospacedDigit()
+                let verb = expiry.date <= .now ? "Expired" : "Expires"
+                Label("\(verb) \(expiry.date.inboxTimestamp)", systemImage: "clock")
+                    .monospacedDigit()
             }
         }
     }
@@ -284,7 +285,7 @@ extension MacRequestReaderView {
                 .disabled(!editor.writable)
         case .permission: permission
         case let .subset(spec):
-            SubsetSelectionMacView(
+            SubsetSelectionView(
                 request: request,
                 spec: spec,
                 selected: editor.subset,
@@ -376,7 +377,7 @@ private struct MacDraftRecovery: View {
             .fullRowDisclosure()
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in
-            DisclosureGroup("Conflicting draft · \(branch.draft.updatedAt.local)") {
+            DisclosureGroup("Conflicting draft · \(branch.draft.updatedAt.date.inboxTimestamp)") {
                 DraftSummary(draft: branch.draft, request: editor.request)
                 Button("Use This Draft") { editor.adopt(branch) }
                     .disabled(!editor.writable)

@@ -82,3 +82,27 @@ import UserNotifications
     #expect(center.soundUpgrades == 1)
     #expect(center.prompts == 0)
 }
+
+private struct SoundUpgrade {
+    struct Failure: Error {}
+
+    let status: UNAuthorizationStatus
+    let sound: UNNotificationSetting
+    let response: Result<Bool, any Error>
+    let authorized: Bool
+}
+
+@Test(arguments: [
+    SoundUpgrade(status: .authorized, sound: .disabled, response: .success(false),
+                 authorized: false),
+    SoundUpgrade(status: .authorized, sound: .disabled, response: .failure(SoundUpgrade.Failure()),
+                 authorized: false),
+    SoundUpgrade(status: .authorized, sound: .disabled, response: .success(true), authorized: true),
+    SoundUpgrade(status: .authorized, sound: .enabled, response: .success(false), authorized: true),
+    SoundUpgrade(status: .denied, sound: .enabled, response: .success(true), authorized: false),
+]) @MainActor private func soundUpgradeNeedsAGrant(_ upgrade: SoundUpgrade) async {
+    let authorized = await AppleNotificationCenter.soundAuthorized(
+        upgrade.status, sound: upgrade.sound
+    ) { try upgrade.response.get() }
+    #expect(authorized == upgrade.authorized)
+}
