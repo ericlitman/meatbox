@@ -311,9 +311,10 @@ struct PlaybackControls: View {
     }
 
     private var speed: some View {
+        let current = controller.state.selectedRate
         let picker = Picker(
             "Speed",
-            selection: Binding(get: { controller.state.selectedRate }, set: {
+            selection: Binding(get: { current }, set: {
                 controller.rate($0)
                 rate = Double(controller.state.selectedRate)
                 interact(false)
@@ -326,14 +327,7 @@ struct PlaybackControls: View {
         #if os(macOS)
             return picker.pickerStyle(.menu)
         #else
-            let current = "\(controller.state.selectedRate.formatted())×"
-            return Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
-                HStack(spacing: 4) {
-                    Text(current)
-                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
-                }.font(.body).padding(.horizontal, 12)
-            }.menuOrder(.fixed).buttonStyle(ReaderButton(link: true))
-                .accessibilityLabel("Speed, \(current)")
+            return SpeedMenu(controller: controller, current: current, picker: picker).equatable()
         #endif
     }
 

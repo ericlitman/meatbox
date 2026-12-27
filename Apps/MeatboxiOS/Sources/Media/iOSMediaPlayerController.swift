@@ -62,6 +62,27 @@ struct VideoSurface: UIViewRepresentable {
     }
 }
 
+struct SpeedMenu<Choices: View>: View, Equatable {
+    let controller: MediaPlayerController
+    let current: Float
+    let picker: Choices
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.controller === right.controller && left.current == right.current
+    }
+
+    var body: some View {
+        let rate = "\(current.formatted())×"
+        Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+            HStack(spacing: 4) {
+                Text(rate)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+            }.font(.body).padding(.horizontal, 12)
+        }.menuOrder(.fixed).buttonStyle(ReaderButton(link: true))
+            .accessibilityLabel("Speed, \(rate)")
+    }
+}
+
 private struct VideoBar: ViewModifier {
     let placement: InspectorHeader
     @Environment(\.palette) private var palette
