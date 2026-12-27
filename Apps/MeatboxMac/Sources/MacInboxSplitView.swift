@@ -2,8 +2,13 @@ import MeatboxCore
 import SwiftUI
 
 struct MacQueueView: View {
+    enum Place {
+        case page, sidebar, hidden
+    }
+
     @Bindable var store: InboxStore
     let surface: MacSurface
+    let place: Place
     @State private var buffer = HitTargetStabilityBuffer<[RequestId: DecisionRequest]>([:])
     @State private var scroll = ListScrollHold()
     @State private var scrollPause: Task<Void, Never>?
@@ -14,6 +19,10 @@ struct MacQueueView: View {
     @Environment(\.palette) private var palette
     private var summaries: InboxRowSummaries {
         surface.workspace.summaries
+    }
+
+    private var showing: Bool {
+        place != .hidden
     }
 
     private var held: Bool {
@@ -75,13 +84,14 @@ struct MacQueueView: View {
                 .focused($navigating)
                 .onAppear { navigating = !surface.detached && !rows.isEmpty }
                 .onKeyPress(.return) {
-                    guard let row = buffer.visibleRows.first(where: {
+                    guard showing, let row = buffer.visibleRows.first(where: {
                         $0.id == surface.highlight?.id
                     }) else { return .ignored }
                     open(row)
                     return .handled
                 }
                 .onKeyPress(keys: [.upArrow, .downArrow], phases: .all) { press in
+                    guard showing else { return .ignored }
                     moving = press.phase != .up
                     if moving, let next = buffer.neighbor(
                         of: surface.highlight?.id,
@@ -105,11 +115,20 @@ struct MacQueueView: View {
                     }
                 }
                 .onAppear { Task { await surface.workspace.refresh() } }
-                .onDisappear {
-                    moving = false
-                    scrolled { $0.reset(); return nil }
-                    summaries.setHolding(false)
-                    buffer.holding = false
+                .onDisappear { release() }
+                .onChange(of: place) {
+                    if place != .page {
+                        navigating = false
+                        searching = false
+                        focusedRow = nil
+                        release()
+                    }
+                    if showing {
+                        Task { await surface.workspace.refresh() }
+                        if let id = surface.highlight?.id {
+                            Task { @MainActor in proxy.scrollTo(id) }
+                        }
+                    }
                 }
                 .onListScroll(NSScrollView.willStartLiveScrollNotification) {
                     scrolled { $0.began(); return nil }
@@ -163,7 +182,7 @@ struct MacQueueView: View {
         .onChange(of: surface.searching) { _, active in
             let wasSearching = searching
             searching = active
-            if !active, wasSearching, !buffer.visibleRows.isEmpty {
+            if showing, !active, wasSearching, !buffer.visibleRows.isEmpty {
                 navigating = true
             }
         }
@@ -182,6 +201,13 @@ private extension View {
 }
 
 extension MacQueueView {
+    private func release() {
+        moving = false
+        scrolled { $0.reset(); return nil }
+        summaries.setHolding(false)
+        buffer.holding = false
+    }
+
     private func scrolled(_ event: (inout ListScrollHold) -> Duration?) {
         scrollPause?.cancel()
         guard let pause = event(&scroll) else { return }

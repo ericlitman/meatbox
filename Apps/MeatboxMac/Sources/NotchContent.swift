@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NotchContent: View {
     static let splitWidth: CGFloat = 1000
+    private static let sidebarWidth: CGFloat = 300
     private static let shortcutWidth: CGFloat = 480
     private static let positionWidth: CGFloat = 440
     private static let tightWidth: CGFloat = 380
@@ -21,6 +22,10 @@ struct NotchContent: View {
 
     private var split: Bool {
         surface.detached && width >= Self.splitWidth
+    }
+
+    private var showsSidebar: Bool {
+        split && surface.sidebar && surface.page.isReview && workspace.store != nil
     }
 
     private var choosingSetupServer: Bool {
@@ -83,42 +88,58 @@ struct NotchContent: View {
         case .pairing:
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }
                 .padding(.horizontal, surface.attachedEar)
-        case .inbox:
-            if let store = workspace.store {
-                if let confirmation = workspace.confirmation, store.freshness == .live {
-                    Label(confirmation, systemImage: "checkmark.circle")
+        case .inbox where workspace.store == nil:
+            ScrollView {
+                if !workspace.preview || SetupFixtures.enabled {
+                    ContentUnavailableView {
+                        Label("Inbox", systemImage: "tray")
+                    } actions: {
+                        Button("Continue setup") { controller?.visit(.setup) }
+                            .buttonStyle(ReaderButton(primary: true))
+                            .keyboardShortcut(.defaultAction)
+                    }
                 }
-                MacQueueView(store: store, surface: surface)
-                    .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
-
-            } else {
-                ScrollView {
-                    if !workspace.preview || SetupFixtures.enabled {
-                        ContentUnavailableView {
-                            Label("Inbox", systemImage: "tray")
-                        } actions: {
-                            Button("Continue setup") { controller?.visit(.setup) }
-                                .buttonStyle(ReaderButton(primary: true))
-                                .keyboardShortcut(.defaultAction)
-                        }
-                    }
-                    ForEach(workspace.unsupported.indices, id: \.self) { index in
-                        UnsupportedRow(envelope: workspace.unsupported[index])
-                    }
+                ForEach(workspace.unsupported.indices, id: \.self) { index in
+                    UnsupportedRow(envelope: workspace.unsupported[index])
                 }
             }
-        case .review:
-            HStack(spacing: 0) {
-                if split, surface.sidebar, let store = workspace.store {
-                    MacQueueView(store: store, surface: surface).frame(width: 300)
-                        .focused($focused)
-                    Divider()
+        case .inbox, .review:
+            ZStack(alignment: .topLeading) {
+                if surface.detached || surface.page == .inbox, let store = workspace.store {
+                    queue(store)
                 }
-                MacReaderDestination(surface: surface).focused($focused).id(surface.selection)
-                    .padding(.horizontal, surface.attachedEar)
+                if surface.page.isReview {
+                    HStack(spacing: 0) {
+                        if showsSidebar {
+                            Divider().padding(.leading, Self.sidebarWidth)
+                        }
+                        MacReaderDestination(surface: surface).focused($focused)
+                            .id(surface.selection)
+                            .padding(.horizontal, surface.attachedEar)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private func queue(_ store: InboxStore) -> some View {
+        let place: MacQueueView.Place = surface.page == .inbox ? .page :
+            showsSidebar ? .sidebar : .hidden
+        let confirmation = store.freshness == .live ? workspace.confirmation : nil
+        return VStack(spacing: 0) {
+            if surface.page == .inbox, let confirmation {
+                Label(confirmation, systemImage: "checkmark.circle")
+            }
+            MacQueueView(store: store, surface: surface, place: place)
+                .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
+        }
+        .frame(width: showsSidebar ? Self.sidebarWidth : nil)
+        .focused($focused)
+        .opacity(place == .hidden ? 0 : 1)
+        .disabled(place == .hidden)
+        .allowsHitTesting(place != .hidden)
+        .accessibilityHidden(place == .hidden)
     }
 
     private var glyphOverhang: CGFloat {
