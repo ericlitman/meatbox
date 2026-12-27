@@ -58,12 +58,12 @@ extension NWConnection {
 
 extension NWListener {
     func startOnLoopback() async throws -> URL {
-        let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
+        let boundPort: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
             stateUpdateHandler = { [self] state in
                 switch state {
                 case .ready:
                     stateUpdateHandler = nil
-                    continuation.resume(with: Result { try #require(port) })
+                    continuation.resume(with: Result { try #require(self.port) })
                 case let .failed(error):
                     stateUpdateHandler = nil
                     continuation.resume(throwing: error)
@@ -72,7 +72,7 @@ extension NWListener {
             }
             start(queue: .global())
         }
-        return try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        return try #require(URL(string: "http://127.0.0.1:\(boundPort.rawValue)"))
     }
 }
 
