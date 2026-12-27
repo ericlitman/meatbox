@@ -250,6 +250,7 @@ struct StudySubmission: View {
                     TextField("Feedback", text: $feedback,
                               prompt: Text("Feedback").foregroundStyle(palette.detail),
                               axis: .vertical)
+                        .returnAddsLine()
                         .draftField()
                 }
             }

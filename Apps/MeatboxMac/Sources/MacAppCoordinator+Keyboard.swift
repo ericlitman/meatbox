@@ -61,15 +61,6 @@ extension MacAppCoordinator {
         return true
     }
 
-    private func addNoteLine(
-        _ event: NSEvent, in window: NSWindow, on surface: MacSurface
-    ) -> Bool {
-        guard [36, 76].contains(event.keyCode), surface.cardFocus == .note,
-              let field = window.firstResponder as? NSTextView else { return false }
-        field.insertNewlineIgnoringFieldEditor(nil)
-        return true
-    }
-
     private func cardKey(
         _ event: NSEvent, in window: NSWindow, on surface: MacSurface, editing: Bool
     ) -> Bool {
@@ -78,10 +69,7 @@ extension MacAppCoordinator {
         if event.keyCode == 48, modifiers.isEmpty || modifiers == .shift {
             return moveFocus(backward: modifiers == .shift, in: window, on: surface)
         }
-        guard modifiers.isEmpty else { return false }
-        if editing {
-            return addNoteLine(event, in: window, on: surface)
-        }
+        guard modifiers.isEmpty, !editing else { return false }
         switch event.keyCode {
         case 36, 76:
             guard surface.returnSends, let submit = surface.submit else { return false }
