@@ -178,7 +178,9 @@ private struct AskBackView: View {
         let text = editor.field(\.askBackDraft).text
         VStack(alignment: .leading, spacing: 16) {
             Text("Ask back").font(Appearance.question)
-            TextField("Question", text: text, axis: .vertical).lineLimit(3...)
+            TextField("Question", text: text, axis: .vertical)
+                .returnAddsLine()
+                .lineLimit(3...)
             if !editor.request.blinded, !editor.request.evidence.attachments.isEmpty {
                 Text("Share with question").font(.headline)
                 ScrollView {

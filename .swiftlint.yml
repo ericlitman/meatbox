@@ -18,3 +18,10 @@ custom_rules:
     regex: 'ignoresMouseEvents\s*=(?!=|\s*true\b)'
     message: A window that ever sets this to anything but true takes clicks on its transparent parts.
     severity: error
+  return_adds_line:
+    name: Return adds a line
+    included: 'Apps/MeatboxMac/Sources/.*\.swift'
+    excluded: 'Apps/MeatboxMac/Sources/PairingForm\.swift'
+    regex: 'axis:\s*\.vertical\)(?!\s*\.returnAddsLine\(\))'
+    message: Return ends editing in a multi-line field unless returnAddsLine() directly follows it.
+    severity: error
