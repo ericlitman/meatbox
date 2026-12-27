@@ -114,13 +114,15 @@ public struct RemoteEnrollment: Decodable, Sendable {
             public let model: String
         }
 
+        private static let disabledConstraint = JSONValue.string("Provider instance is disabled.")
+
         public let needsPublisher: Bool
         public let runner: Runner?
 
         public init(_ result: JSONValue) throws {
             guard result["runtimeMode"] == .string("full-access"),
                   case let .array(providers)? = result["providers"] else { throw T3Error.denied }
-            let enabled = providers.filter { $0["enabled"] != .bool(false) }
+            let enabled = providers.filter(Self.isEnabled)
             func needsCLI(_ kind: String) -> Bool {
                 kind == "muse" || kind == "pi"
             }
@@ -147,6 +149,12 @@ public struct RemoteEnrollment: Decodable, Sendable {
             let fallback = candidates.filter { needsCLI($0.kind) }
             let preferred = fallback.first { !$0.runner.model.hasPrefix("muse-wonder-") }
             runner = (claude ?? codex ?? other ?? preferred ?? fallback.first)?.runner
+        }
+
+        private static func isEnabled(_ provider: JSONValue) -> Bool {
+            guard provider["enabled"] != .bool(false) else { return false }
+            guard case let .array(constraints)? = provider["constraints"] else { return true }
+            return !constraints.contains(disabledConstraint)
         }
     }
 #endif

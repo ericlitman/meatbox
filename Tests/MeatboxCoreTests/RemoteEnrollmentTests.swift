@@ -119,14 +119,17 @@ import Testing
 #if os(macOS)
     @Test func publisherNeedAndRunnerSelection() throws {
         func provider(
-            _ kind: String, _ models: [String], runnable: Bool = true, enabled: Bool = true
+            _ kind: String, _ models: [String], runnable: Bool = true,
+            enabled: Bool? = true, constraints: [String] = []
         ) -> JSONValue {
-            .object([
+            var fields: [String: JSONValue] = [
                 "driverKind": .string(kind), "providerInstanceId": .string(kind + "-id"),
-                "canRunChildTask": .bool(runnable), "constraints": .array([]),
-                "enabled": .bool(enabled),
+                "canRunChildTask": .bool(runnable),
+                "constraints": .array(constraints.map(JSONValue.string)),
                 "models": .array(models.map { .object(["id": .string($0)]) }),
-            ])
+            ]
+            fields["enabled"] = enabled.map(JSONValue.bool)
+            return .object(fields)
         }
         typealias Runner = HostProviders.Runner
         let claude = provider("claudeAgent", ["claude-test"])
@@ -135,6 +138,11 @@ import Testing
         let wonder = provider("muse", ["muse-wonder-1.0"])
         let anthropic = Runner(instance: "claudeAgent-id", model: "claude-test")
         let muse = Runner(instance: "muse-id", model: "muse-test")
+        let museOff = provider("muse", [], runnable: false, enabled: nil, constraints: [
+            "No V2 provider adapter is registered.", "Provider instance is disabled.",
+        ])
+        let piSignedOut = provider("pi", [], runnable: false, enabled: nil,
+                                   constraints: ["Provider is not authenticated."])
         let cases: [([JSONValue], (Bool, Runner?))] = [
             ([provider("muse", [], runnable: false), codex, claude], (true, anthropic)),
             ([codex], (false, gpt)),
@@ -142,6 +150,9 @@ import Testing
             ([wonder, provider("muse", ["muse-test"])], (true, muse)),
             ([wonder], (true, Runner(instance: "muse-id", model: "muse-wonder-1.0"))),
             ([provider("muse", ["muse-test"], enabled: false), codex], (false, gpt)),
+            ([museOff, codex], (false, gpt)),
+            ([museOff, provider("muse", ["muse-test"], enabled: nil)], (true, muse)),
+            ([piSignedOut], (true, nil)),
         ]
         for (providers, (needsPublisher, runner)) in cases {
             let result = try HostProviders(.object([
@@ -154,6 +165,13 @@ import Testing
             try HostProviders(.object(["runtimeMode": .string("approval-required"),
                                        "providers": .array([claude])]))
         }
+    }
+
+    @Test func recordedT3AnswerWithMuseAndPiOffNeedsNoPublisher() throws {
+        let file = contractRoot
+            .appending(path: "fixtures/synthetic/t3/orchestrator-capabilities.json")
+        let answer = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+        #expect(try HostProviders(answer).needsPublisher == false)
     }
 
     struct ReleaseHost {
