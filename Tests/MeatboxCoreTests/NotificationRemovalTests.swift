@@ -16,7 +16,7 @@ import Testing
     harness.center.allowed = false
     await replacement.holdDeletes()
     let removal = Task { await repaired.reconnect() }
-    await replacement.deleted(1)
+    try await replacement.deleted(1)
     #expect(harness.removals.contains(account))
     await replacement.release()
     await removal.value
@@ -62,9 +62,7 @@ import Testing
     #expect(await harness.refresh())
     await harness.server.holdRegistrations()
     let registering = Task { await controller.didRegister(Data([1])) }
-    while await harness.server.tokens.isEmpty {
-        await Task.yield()
-    }
+    try await waitUntil("the token registration") { await !harness.server.tokens.isEmpty }
     let leaving = Task { await controller.leaveAccount() }
     for _ in 0 ..< 10 {
         await Task.yield()
@@ -83,7 +81,7 @@ import Testing
     await harness.server.holdDeletes()
     harness.center.allowed = false
     let removal = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
+    try await harness.server.deleted(1)
     for allowed in [true, false, true] {
         harness.center.allowed = allowed
         await controller.reconnect()
@@ -92,7 +90,7 @@ import Testing
     #expect(harness.center.registrations == 1)
     await harness.server.release()
     await removal.value
-    await harness.center.registered(2)
+    try await harness.center.registered(2)
     await controller.didRegister(Data([1]))
     #expect(await harness.server.registrations.count == 2)
     #expect(controller.state.registration == .registered)
@@ -119,7 +117,7 @@ import Testing
     await harness.server.holdDeletes()
     harness.center.allowed = false
     let removal = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
+    try await harness.server.deleted(1)
     harness.center.allowed = true
     await controller.reconnect()
     await controller.didRegister(Data([2]))
@@ -128,7 +126,7 @@ import Testing
     let priorChecks = harness.center.permissionChecks
     await harness.server.release()
     await removal.value
-    await harness.center.checkedPermission(priorChecks + 1)
+    try await harness.center.checkedPermission(priorChecks + 1)
     #expect(harness.center.registrations == 1)
     #expect(await harness.server.registrations.count == 1)
     #expect(await harness.server.deletes == 1)
@@ -143,12 +141,12 @@ import Testing
     await harness.server.holdDeletes()
     harness.center.allowed = false
     let removal = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
+    try await harness.server.deleted(1)
     harness.center.allowed = true
     await controller.reconnect()
     await harness.server.release()
     await removal.value
-    await harness.center.registered(2)
+    try await harness.center.registered(2)
     controller.registrationFailed(URLError(.notConnectedToInternet))
     #expect(controller.state.registration == .unavailable)
     #expect(controller.state.canRetry)
@@ -174,30 +172,13 @@ import Testing
     harness.center.allowed = false
     await harness.server.holdDeletes()
     let removal = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
+    try await harness.server.deleted(1)
     #expect(controller.state.statusText == "Blocked by iOS")
     harness.center.allowed = true
     await controller.reconnect()
     await harness.server.release()
     await removal.value
-    await harness.center.registered(1)
-    #expect(controller.state.permission == .authorized)
-    #expect(controller.state.registration == .registering)
-}
-
-@Test @MainActor func returningFromSettingsWhileReconnectRemovesReconnects() async throws {
-    let harness = try ControllerHarness()
-    let controller = harness.controller
-    await harness.register()
-    harness.center.allowed = false
-    await harness.server.holdDeletes()
-    let leaving = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
-    harness.center.allowed = true
-    await controller.reconnect()
-    await harness.server.release()
-    await leaving.value
-    await harness.center.registered(2)
+    try await harness.center.registered(1)
     #expect(controller.state.permission == .authorized)
     #expect(controller.state.registration == .registering)
 }
@@ -223,12 +204,13 @@ import Testing
     await harness.server.holdDeletes()
     harness.center.allowed = false
     let removal = Task { await controller.reconnect() }
-    await harness.server.deleted(1)
+    try await harness.server.deleted(1)
     harness.center.allowed = true
     await controller.reconnect()
     await harness.server.release()
     await removal.value
-    await harness.center.registered(2)
+    try await harness.center.registered(2)
+    #expect(controller.state.registration == .registering)
     await controller.didRegister(Data([1]))
     #expect(await harness.server.deletes == 1)
     #expect(controller.state.permission == .authorized)
@@ -242,19 +224,17 @@ import Testing
     harness.center.holdingBadges = true
     harness.center.allowed = false
     let removal = Task { await controller.reconnect() }
-    while harness.center.heldBadge == nil {
-        await Task.yield()
-    }
+    try await waitUntil("the badge update to be held") { harness.center.heldBadge != nil }
     harness.center.allowed = true
     await controller.reconnect()
     #expect(harness.center.registrations == 1)
     harness.center.releaseBadge()
     await removal.value
-    await harness.center.registered(2)
+    try await harness.center.registered(2)
     await controller.didRegister(Data([1]))
     #expect(await harness.server.registrations.count == 2)
     harness.center.allowed = false
     await controller.reconnect()
-    await harness.server.deleted(2)
+    try await harness.server.deleted(2)
     #expect(controller.state.registration == .disabled)
 }

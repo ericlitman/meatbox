@@ -11,8 +11,6 @@ actor PushFixture: PushInboxTransport {
     private var log: [SyncChange] = []
     private var holdingChanges = false
     private var failingChanges = false
-    private var changeWaiters: [CheckedContinuation<Void, Never>] = []
-    private var leaseWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var leases: [RequestId?] = []
     private(set) var registrations: [PushRegistration] = []
     private(set) var deletedDevices: [DeviceId] = []
@@ -23,7 +21,6 @@ actor PushFixture: PushInboxTransport {
     private var failingRegistrations = false
     private var provider: String? = "configured"
     private var held: [CheckedContinuation<Void, Never>] = []
-    private var deleteWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(_ initial: SyncSnapshot, account: AccountId?) {
         accountId = account
@@ -38,10 +35,11 @@ actor PushFixture: PushInboxTransport {
         deletedDevices.count
     }
 
-    func deleted(_ count: Int) async {
-        while deletes < count {
-            await withCheckedContinuation { deleteWaiters.append($0) }
-        }
+    func deleted(
+        _ count: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) device removals, saw \(deletes)",
+                            sourceLocation: sourceLocation) { deletes >= count }
     }
 
     func update(_ snapshot: SyncSnapshot, replacement: RequestId? = nil) {
@@ -68,10 +66,12 @@ actor PushFixture: PushInboxTransport {
         holdingChanges = true
     }
 
-    func waitForChangeCall(_ count: Int) async {
-        while changes < count {
-            await withCheckedContinuation { changeWaiters.append($0) }
-        }
+    func waitForChangeCall(
+        _ count: Int, timeout: Duration = .seconds(30),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) change calls, saw \(changes)", timeout: timeout,
+                            sourceLocation: sourceLocation) { changes >= count }
     }
 
     func failChanges(_ failing: Bool) {
@@ -124,18 +124,15 @@ actor PushFixture: PushInboxTransport {
         replacement
     }
 
-    func waitForLeases(_ count: Int) async {
-        while leases.count < count {
-            await withCheckedContinuation { leaseWaiters.append($0) }
-        }
+    func waitForLeases(
+        _ count: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) review leases, saw \(leases.count)",
+                            sourceLocation: sourceLocation) { leases.count >= count }
     }
 
     func setActiveReview(_ requestId: RequestId?, ttlSeconds _: Int) {
         leases.append(requestId)
-        for waiter in leaseWaiters {
-            waiter.resume()
-        }
-        leaseWaiters = []
     }
 
     func registerPush(_ registration: PushRegistration) async throws {
@@ -150,10 +147,6 @@ actor PushFixture: PushInboxTransport {
 
     func deletePush(deviceId: DeviceId) async throws {
         deletedDevices.append(deviceId)
-        for waiter in deleteWaiters {
-            waiter.resume()
-        }
-        deleteWaiters = []
         if holdingDeletes {
             await hold()
         }
@@ -177,10 +170,6 @@ actor PushFixture: PushInboxTransport {
 
     func changes(cursor: UInt64) async throws -> SyncPage {
         changes += 1
-        for waiter in changeWaiters {
-            waiter.resume()
-        }
-        changeWaiters = []
         let page = SyncPage(cursor: current.cursor, hasMore: false,
                             configVersion: current.configVersion,
                             changes: log.filter { $0.seq > cursor })
@@ -223,24 +212,19 @@ final class NotificationFixture: NotificationCenterClient {
     private(set) var soundUpgrades = 0
     var prompts = 0
     private(set) var permissionChecks = 0
-    private var permissionWaiters: [CheckedContinuation<Void, Never>] = []
     var registrations = 0
     var holdingBadges = false
     private(set) var heldBadge: CheckedContinuation<Void, Never>?
-    private var registrationWaiters: [CheckedContinuation<Void, Never>] = []
 
     func register() {
         registrations += 1
-        for waiter in registrationWaiters {
-            waiter.resume()
-        }
-        registrationWaiters = []
     }
 
-    func registered(_ count: Int) async {
-        while registrations < count {
-            await withCheckedContinuation { registrationWaiters.append($0) }
-        }
+    func registered(
+        _ count: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) registrations, saw \(registrations)",
+                            sourceLocation: sourceLocation) { registrations >= count }
     }
 
     func releaseBadge() {
@@ -249,18 +233,15 @@ final class NotificationFixture: NotificationCenterClient {
         heldBadge = nil
     }
 
-    func checkedPermission(_ count: Int) async {
-        while permissionChecks < count {
-            await withCheckedContinuation { permissionWaiters.append($0) }
-        }
+    func checkedPermission(
+        _ count: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) permission checks, saw \(permissionChecks)",
+                            sourceLocation: sourceLocation) { permissionChecks >= count }
     }
 
     func permission(request: Bool) -> NotificationPermission {
         permissionChecks += 1
-        for waiter in permissionWaiters {
-            waiter.resume()
-        }
-        permissionWaiters = []
         if request {
             prompts += 1
             determined = true
@@ -340,16 +321,18 @@ final class LiveTransport: LiveSyncTransport {
         released.append(connectionId)
     }
 
-    func waitForPoll(_ number: Int) async {
-        while polls.count < number {
-            await Task.yield()
-        }
+    func waitForPoll(
+        _ number: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(number) polls, saw \(polls.count)",
+                            sourceLocation: sourceLocation) { polls.count >= number }
     }
 
-    func waitForHandled(_ number: Int) async {
-        while acknowledgements.count < number {
-            await Task.yield()
-        }
+    func waitForHandled(
+        _ number: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(number) acknowledgements, saw \(acknowledgements.count)",
+                            sourceLocation: sourceLocation) { acknowledgements.count >= number }
     }
 }
 

@@ -144,7 +144,7 @@ struct AppGroupStoreTests {
         let service = try SyncEngine(account: reader, transport: push, settleOutgoing: false)
         await push.holdNextChanges()
         let pull = Task { try await service.pullOnly() }
-        await push.waitForChangeCall(1)
+        try await push.waitForChangeCall(1)
         let summary = CachedSummary(key: Data([1]), text: "Read the reply")
         var draft = DraftDocument(request: other, updatedAt: other.revision.updatedAt)
         draft.generalNote = "keep"
