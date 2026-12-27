@@ -115,6 +115,12 @@ requests unpublished. Fetch the latest revision with `get` after a `stale_revisi
 The CLI equivalent is
 `meatbox cancel <id> --base-revision <n> --reason <text> [--replacement <id> | --handled-elsewhere]`.
 
+`updates` takes only `context` and returns `{account, threadLink, updates}`. `updates` holds this
+thread's events that wait for acknowledgement, oldest first. Each one has `requestId`, `eventId`,
+`ownerConsumerId`, `conversationId`, `delivery`, `payload` and, when present, `holdReason`,
+`messageId` and `runId`. Call `get` for the full card. The CLI equivalent is `meatbox updates`,
+which lists the cards that this thread asked with the CLI.
+
 ## HTTP requests
 
 `POST /v1/requests` takes `mode` (`publish` or `staged`), `idempotencyKey`, `presentation`,
@@ -153,7 +159,8 @@ Transport is `webhook`, `outboundConsumer` or `pollOnly`. Historical records can
 `t3Thread`. A T3 thread uses the canonical link `t3-thread://v2/<environment>/<thread>`
 and owner `t3-` plus the lowercase SHA-256 hex digest of the link. Connect webhooks need
 a URL. Outbound consumers omit it. The server uses a verified binding for the current
-route version. A T3 wake has exactly these fields.
+route version. The body that Meatbox posts to a T3 webhook has exactly these fields. The
+message in the thread shows none of them.
 
 ```json
 {
@@ -168,7 +175,7 @@ Call `get` with the original context, request ID and event ID for `event.deliver
 when present, `event.messageId`, `event.runId` and `event.holdReason`. The authenticated
 REST equivalent is `GET /v1/events/{eventId}`. Fetch the answer through Meatbox.
 A scheduled webhook deduplicates on `{{body.eventId}}`. An outbound wake queues the same
-four fields with fixed instructions and a stable message key.
+message as the webhook task, with a stable message key.
 
 An attachment has `id`, `mediaType`, `accessibleDescription`, `blindSafe`, `availability`,
 `label?`, `asOf?`, `widthPx?`, `heightPx?`, `durationMs?`, `peaks?`,

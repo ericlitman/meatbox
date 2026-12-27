@@ -203,7 +203,18 @@ request for another publisher. Only the original publisher can publish it. Meatb
 the current server binding when you submit a decision. A saved webhook URL alone leaves
 the decision staged.
 
-With Connect on, Meatbox sends only account, request ID, event ID and thread link.
+On both paths the thread shows one short message with no IDs or card content. The agent then lists
+its own updates with the MCP `updates` tool or `meatbox updates`.
+
+A webhook task from an earlier version keeps its old text until Meatbox next wakes that thread.
+With a T3 grant that covers the thread's permissions, Meatbox then changes only the text of the
+task. It leaves a task that you edited alone. T3 refuses the change when the thread has more
+permissions than the grant. `meatbox setup t3` creates a grant that covers threads that ask for
+approval. For other threads, `ask` and the MCP `updates` tool then return the change as
+`setup.schedule_task`, and the thread's own agent makes it. Without a grant, the text changes when
+the thread connects again. The old text still works.
+
+With Connect on, Meatbox posts only account, request ID, event ID and thread link.
 The task queues a continuing session and deduplicates on event ID. When a T3 grant is
 configured, Meatbox reads the task independently. The relay must be `https://relay.t3.codes`.
 A 2xx response records transport acceptance. If Meatbox read the task's deduplication from

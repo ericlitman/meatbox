@@ -556,6 +556,9 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct Created(Value);
+
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
     let claimed = input["t3ProjectId"].as_str().map(str::to_owned);
@@ -563,26 +566,41 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
         .as_str()
         .is_some_and(core::ThreadUrl::is_t3);
     let granted = t3 && claimed.is_none() && auth.has_t3_grant().await?;
-    auth.run(move |conn, account, caller| {
+    let db = auth.db.clone();
+    let create = auth.run(move |conn, account, caller| {
         let mut result = create_request(conn, account, caller, input, None, false)?;
         if result["routeReady"] == false {
-            let route = &result["request"]["returnRoute"];
+            let link = result["request"]["returnRoute"]["verifiedConversationLink"]
+                .as_str()
+                .ok_or(INTERNAL)?;
+            let task = meatbox_harness::webhook_task(&account.account_id, link);
             let issue = t3_binding::route_issue(
                 conn,
                 account,
                 caller,
-                route["verifiedConversationLink"].as_str().ok_or(INTERNAL)?,
+                link,
                 result["projectId"].as_str().ok_or(INTERNAL)?,
                 claimed.as_deref(),
                 granted,
             )?;
+            result["setup"] = json!({"schedule_task":task});
             if let Some(issue) = issue {
                 result["routeIssue"] = issue;
             }
         }
-        Ok(Json(result).into_response())
-    })
-    .await
+        let mut response = Json(&result).into_response();
+        response.extensions_mut().insert(Created(result));
+        Ok(response)
+    });
+    let mut response = create.await?;
+    if let Some(Created(mut result)) = response.extensions_mut().remove() {
+        let body = tokio::task::spawn_blocking(move || {
+            t3_binding::offer_wake_change(&db, &mut result);
+            Json(result).into_response().into_body()
+        });
+        *response.body_mut() = body.await.map_err(|_| INTERNAL)?;
+    }
+    Ok(response)
 }
 
 pub(super) fn create_request(

@@ -181,6 +181,16 @@ fn tools() -> Vec<Value> {
             "eventId",
         ),
         (
+            "updates",
+            concat!(
+                "List this chat's updates that wait for acknowledgement, oldest first. For each ",
+                "one, call get with its requestId and eventId, verify it, handle it once, then ",
+                "ack. An empty list means there is nothing to do."
+            ),
+            "",
+            "",
+        ),
+        (
             "ack",
             "Acknowledge a delivery to this thread.",
             "eventId",
@@ -384,7 +394,7 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
             {
                 return Ok(invalid());
             }
-            let write = !matches!(name, "context" | "check" | "get");
+            let write = !matches!(name, "context" | "check" | "get" | "updates");
             let files = if matches!(name, "ask" | "check" | "revise") {
                 blobs::normalize(&db.account, &mut args["manifest"], write)
             } else {
@@ -420,7 +430,12 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 )
             });
             let (data, failed) = match outcome {
-                Ok(v) => (v, false),
+                Ok(mut v) => {
+                    if matches!(name, "ask" | "updates") {
+                        t3_binding::offer_wake_change(&db, &mut v);
+                    }
+                    (v, false)
+                }
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
                 Err(e) => {
                     let mut details = e.body();
@@ -526,6 +541,31 @@ impl Session<'_> {
             }
             connected(claimed.or(origin), Some(r.identity.project_id.as_str()))
         };
+        if name == "updates" {
+            connected(claimed, None)?;
+            let waiting = conn
+                .prepare(
+                    "SELECT request_id,event_id FROM envelopes WHERE account_id=?1
+                    AND credential_id=?2 AND conversation_id=?3 AND owner_consumer_id=?3
+                    AND delivery IN ('saved','transportAccepted') ORDER BY seq",
+                )?
+                .query_map(
+                    params![account.account_id, caller.credential_id, cid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            let mut updates = vec![];
+            for (request, event) in waiting {
+                match owned(&request) {
+                    Err(e) if e.1 == "t3_project_not_connected" => continue,
+                    result => result?,
+                }
+                let mut update = events::detail_for(conn, account, caller, &event, Some(&request))?;
+                update["requestId"] = json!(request);
+                updates.push(update);
+            }
+            return Ok(json!({"account":account.account_id,"threadLink":link,"updates":updates}));
+        }
         let setup = |result: &mut Value| -> Result<()> {
             let issue = json!({"context":ctx,"requestId":result["requestId"],
                 "revision":result["revision"]});

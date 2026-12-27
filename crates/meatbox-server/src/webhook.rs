@@ -113,6 +113,7 @@ impl Resolver for WebhookResolver {
 
 struct Job {
     event_id: String,
+    conversation: String,
     event: String,
     url: String,
     version: u32,
@@ -144,7 +145,7 @@ fn select(
             )) END,webhook_url,route_version,next_retry_at,
             delivery,a.expires_at,e.owner_consumer_id,e.request_id,c.verified_conversation_link,
             b.task_id,b.max_delivery_age_minutes, EXISTS(SELECT 1 FROM t3_installation_requests
-            WHERE request_id=e.request_id),b.installation_id
+            WHERE request_id=e.request_id),b.installation_id,e.conversation_id
             FROM envelopes e JOIN conversation_routes c USING(account_id,conversation_id)
             LEFT JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
             LEFT JOIN request_revisions v ON v.request_id=e.request_id
@@ -191,6 +192,7 @@ fn select(
                     age: r.get(11)?,
                     installation: r.get(12)?,
                     bound: r.get(13)?,
+                    conversation: r.get(14)?,
                 })
             },
         )
@@ -277,6 +279,9 @@ fn attempt(
 ) -> Result<Option<(Job, Option<String>)>> {
     if stopping.load(Ordering::Acquire) {
         return Ok(None);
+    }
+    if job.task.is_some() && job.delivery == "saved" {
+        let _ = t3_binding::refresh_wake(&worker, &job.conversation);
     }
     let current = worker.run(Access::Write, |conn, account| {
         let Some(mut current) = select(conn, account, Some(&job), "[]")? else {

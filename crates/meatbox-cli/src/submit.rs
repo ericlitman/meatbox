@@ -1404,9 +1404,14 @@ impl Command {
                     .verified_conversation_link
                     .as_deref()
                     .ok_or("missing T3 link")?;
+                let task = match result["setup"]["schedule_task"].take() {
+                    Value::Null => {
+                        meatbox_harness::legacy_webhook_task(record.account_scope.as_str(), link)
+                    }
+                    task => task,
+                };
                 result["setup"] = json!({
-                    "schedule_task":meatbox_harness::webhook_task(
-                        record.account_scope.as_str(),link),
+                    "schedule_task":task,
                     "argv":["meatbox","connect","t3","--publish",id,"--revision",
                         revision.to_string(),"--scheduled-task-id","<task>","--webhook-url","<url>"]
                 });
