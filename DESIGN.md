@@ -115,7 +115,9 @@ video shows at its own shape, uncropped: inline within the preview height, and a
 inspector allows when open. Both views share one playback, so position, play or pause, speed and sound
 carry over both ways. Switching files or leaving the card pauses it. Rating and ranking clips keep
 10-second skip and speed in both views. A tap on a paused inline clip places a note. The large view
-places none. Video has no zoom. Blinded cards show only neutral names. Audio has no Expand.
+places none. On iPhone in landscape an open video fills the safe area at its own shape, with the header
+and controls over it. A tap hides or shows both. They hide during playback and stay with VoiceOver on.
+Video has no zoom. Blinded cards show only neutral names. Audio has no Expand.
 
 A redrawn After joins the same card. With two or more versions the switch reads Before | After 1 |
 After 2 and scrolls sideways when it does not fit. The card opens on the newest After. Switching keeps

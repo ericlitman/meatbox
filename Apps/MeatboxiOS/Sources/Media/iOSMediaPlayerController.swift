@@ -29,7 +29,7 @@ final class IOSMediaPlayerController: MediaPlayerController {
 
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer
-    let select: (NormalizedPoint) -> Void
+    var select: ((NormalizedPoint) -> Void)?
 
     final class Surface: UIView {
         override static var layerClass: AnyClass {
@@ -58,5 +58,35 @@ struct VideoSurface: UIViewRepresentable {
             video.player = player
         }
         surface.select = select
+        surface.gestureRecognizers?.forEach { $0.isEnabled = select != nil }
+    }
+}
+
+private struct VideoBar: ViewModifier {
+    let placement: InspectorHeader
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let stacked = placement == .stacked, hidden = placement == .hidden
+        let palette = stacked ? palette : ReaderPalette(tokens: DesignTokens(
+            .attached, increasedContrast: contrast == .increased
+        ))
+        content
+            .foregroundStyle(palette.text)
+            .background(Color.black.opacity(stacked ? 0 : 0.75))
+            .environment(\.palette, palette)
+            .environment(\.colorScheme, stacked ? scheme : .dark)
+            .opacity(hidden ? 0 : 1)
+            .animation(.easeInOut(duration: 0.2), value: hidden)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+    }
+}
+
+extension View {
+    func videoBar(_ placement: InspectorHeader) -> some View {
+        modifier(VideoBar(placement: placement))
     }
 }

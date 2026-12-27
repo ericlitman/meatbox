@@ -224,6 +224,32 @@ class MediaPlayerController {
     }
 }
 
+@MainActor final class EvidencePlayers {
+    var byKey: [String: MediaPlayerController] = [:]
+    #if os(macOS)
+        var system: [String: AVPlayer] = [:]
+    #endif
+    var inspecting = false
+
+    func pause() {
+        byKey.values.forEach { $0.rest() }
+        #if os(macOS)
+            system.values.forEach { $0.pause() }
+        #endif
+    }
+
+    deinit {
+        if !byKey.isEmpty {
+            Task { @MainActor [byKey] in byKey.values.forEach { $0.stop() } }
+        }
+        #if os(macOS)
+            if !system.isEmpty {
+                Task { @MainActor [system] in system.values.forEach { $0.pause() } }
+            }
+        #endif
+    }
+}
+
 extension AVPlayerLayer {
     func normalized(_ point: CGPoint) -> NormalizedPoint? {
         let rect = videoRect
@@ -236,7 +262,7 @@ extension AVPlayerLayer {
 struct VideoPicture: View {
     let controller: MediaPlayerController
     let label: String
-    var select: (NormalizedPoint) -> Void = { _ in }
+    var select: ((NormalizedPoint) -> Void)?
 
     var body: some View {
         VideoSurface(player: controller.player, select: select)
@@ -246,23 +272,11 @@ struct VideoPicture: View {
     }
 }
 
-struct ExpandedPlayback: View {
-    let controller: MediaPlayerController
-    let label: String
-    var peaks: [UInt8]?
-
-    var body: some View {
-        VStack(spacing: 12) {
-            VideoPicture(controller: controller, label: label)
-            PlaybackControls(controller: controller, label: label, peaks: peaks)
-        }
-    }
-}
-
 struct PlaybackControls: View {
     let controller: MediaPlayerController
     let label: String
     var peaks: [UInt8]?
+    var interact: (Bool) -> Void = { _ in }
     @AppStorage("playbackRate") private var rate = 1.0
 
     var body: some View {
@@ -278,6 +292,7 @@ struct PlaybackControls: View {
         HStack {
             Button("Back 10 seconds", systemImage: "gobackward.10") {
                 controller.skip(forward: false)
+                interact(false)
             }
             let playing = controller.state.isPlaying
             Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
@@ -285,20 +300,41 @@ struct PlaybackControls: View {
             }
             Button("Forward 10 seconds", systemImage: "goforward.10") {
                 controller.skip(forward: true)
+                interact(false)
             }
-            Picker("Speed", selection: Binding(get: { controller.state.selectedRate }, set: {
-                controller.rate($0)
-                rate = Double(controller.state.selectedRate)
-            })) {
-                ForEach(MediaPlaybackState.rates, id: \.self) { rate in
-                    Text("\(rate.formatted())×").tag(rate)
-                }
-            }.pickerStyle(.menu)
+            speed
         }
         .labelStyle(.iconOnly)
         .buttonStyle(ReaderButton())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
+    }
+
+    private var speed: some View {
+        let picker = Picker(
+            "Speed",
+            selection: Binding(get: { controller.state.selectedRate }, set: {
+                controller.rate($0)
+                rate = Double(controller.state.selectedRate)
+                interact(false)
+            })
+        ) {
+            ForEach(MediaPlaybackState.rates, id: \.self) { rate in
+                Text("\(rate.formatted())×").tag(rate)
+            }
+        }
+        #if os(macOS)
+            return picker.pickerStyle(.menu)
+        #else
+            let current = "\(controller.state.selectedRate.formatted())×"
+            return Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+                HStack(spacing: 4) {
+                    Text(current)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }.font(.body).padding(.horizontal, 12)
+            }.menuOrder(.fixed).buttonStyle(ReaderButton(link: true))
+                .accessibilityLabel("Speed, \(current)")
+        #endif
     }
 
     @ViewBuilder private func timeline(duration: Int64) -> some View {
@@ -317,7 +353,7 @@ struct PlaybackControls: View {
         }
         Slider(value: Binding(get: { Double(controller.state.playheadMs) }, set: {
             controller.scrub(Int64($0))
-        }), in: 0 ... Double(duration)) { Text("Seek") }
+        }), in: 0 ... Double(duration)) { Text("Seek") } onEditingChanged: { interact($0) }
         HStack {
             Text(playbackTime(UInt64(clamping: controller.state.playheadMs)))
             Spacer()
@@ -331,7 +367,7 @@ struct PlaybackControls: View {
 
     struct VideoSurface: NSViewRepresentable {
         let player: AVPlayer
-        let select: (NormalizedPoint) -> Void
+        var select: ((NormalizedPoint) -> Void)?
 
         final class Surface: NSView {
             let video = AVPlayerLayer()
