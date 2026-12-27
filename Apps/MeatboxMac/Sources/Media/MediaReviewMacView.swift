@@ -238,6 +238,7 @@ extension SampleContent {
                 Text(playbackTime(time.value)).monospacedDigit()
             }
             TextField("Note", text: $note, axis: .vertical)
+                .returnAddsLine()
             Button("Save note") {
                 guard source.writable else { return }
                 let text = note

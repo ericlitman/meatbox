@@ -17,7 +17,7 @@ Inbox displays pending decisions from the connected Meatbox server, supports liv
 - Press `Cmd+N` or choose `File → Open Inbox` in the main menu.
 - Click the notch indicator (`Open Meatbox`) or press the configured global shortcut (`⌥⌘I` or `⌥⌘M`). The shortcut opens the card shown on the notch preview, returns from a card to Inbox, and closes Meatbox from Inbox.
 - Inside Inbox, press `Cmd+F` or click `Search` to focus the search field, click `Filters` to open section/project filters, press `Cmd+R` to refresh, or click a row / press `Return` to open a decision card and `Escape` to return.
-- Inside a decision card, press `1` to `9` or the up and down arrows to choose an option. Press `Tab` and `Shift+Tab` to move between the options, Note, Attach files and Send. Press `Return` to send, or `Cmd+Return` while Note has focus. `Send` shows the key that works. Return never authorizes a permission card.
+- Inside a decision card, press `1` to `9` or the up and down arrows to choose an option. Press `Tab` and `Shift+Tab` to move between the options, Note, Attach files and Send. Press `Return` to send, or `Cmd+Return` while Note has focus. `Return` adds a line in every multi-line reply field. `Send` shows the key that works. Return never authorizes a permission card.
 - Press `Shift+Cmd+[` and `Shift+Cmd+]`, or the up and down arrows in the card header, to open the previous and next open card.
 - Inside a decision card, read the full formatted summary under `Background`, which starts open on every card, open the `Details` info menu on an attachment heading to inspect its filename, or press `Expand` to open the enlarged preview sheet and `Done` to close it.
 

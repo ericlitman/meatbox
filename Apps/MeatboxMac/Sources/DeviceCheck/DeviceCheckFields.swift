@@ -203,6 +203,7 @@ struct BuildResultFields: View {
             .accessibilityLabel(heading ?? "Result")
         TextField("Note", text: note,
                   prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
+            .returnAddsLine()
             .draftField()
             .disabled(!enabled)
     }

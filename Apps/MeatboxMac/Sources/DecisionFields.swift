@@ -64,6 +64,7 @@ struct UnifiedNoteField: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             TextField("Note", text: $text, prompt: prompt, axis: .vertical)
+                .returnAddsLine()
                 .textFieldStyle(.plain)
                 .font(Appearance.body)
                 .focused($focused)

@@ -41,6 +41,20 @@ extension View {
             .modifier(ReaderSurface(control: true))
     }
 
+    func returnAddsLine() -> some View {
+        #if os(macOS)
+            onKeyPress(keys: [.return, "\u{3}"]) { press in
+                guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
+                      let window = NSApp.keyWindow, !window.composing,
+                      let field = window.firstResponder as? NSTextView else { return .ignored }
+                field.insertNewlineIgnoringFieldEditor(nil)
+                return .handled
+            }
+        #else
+            self
+        #endif
+    }
+
     func sectionLabelStyle() -> some View {
         modifier(SectionLabel())
     }

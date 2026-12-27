@@ -13,6 +13,7 @@ struct NoteEditor: View {
                     get: { review.annotations.text(for: editor) },
                     set: { review.annotations.setNote($0) }
                 ), axis: .vertical)
+                    .returnAddsLine()
                     .textFieldStyle(.roundedBorder)
                     .disabled(!review.editable)
                     .focused($editing, equals: editor)
