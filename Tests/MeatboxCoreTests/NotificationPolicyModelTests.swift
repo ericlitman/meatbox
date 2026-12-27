@@ -156,10 +156,8 @@ private struct NotificationModel {
     await controller.tapped(event)
     #expect(controller.route == .receipt(event.requestId, revision: event.revision,
                                          state: .answered))
-    await server.waitForChangeCall(4)
-    while harness.store.refreshing {
-        await Task.yield()
-    }
+    try await server.waitForChangeCall(4)
+    try await waitUntil("the refresh to finish") { !harness.store.refreshing }
     center.allowed = false
     await controller.reconnect()
     #expect(controller.state.permission == .denied)
@@ -252,8 +250,8 @@ private struct NotificationModel {
         await harness.register()
         await harness.server.holdNextStatus()
         let slow = Task { await controller.refreshStatus() }
-        while await harness.server.holdingStatus {
-            await Task.yield()
+        try await waitUntil("the status request to be held") {
+            await !harness.server.holdingStatus
         }
         await harness.server.invalidateToken()
         await transition(controller)

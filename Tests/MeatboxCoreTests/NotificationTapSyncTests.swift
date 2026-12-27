@@ -10,10 +10,11 @@ private extension ControllerHarness {
                                                body: "What would you change?")
     }
 
-    func waitForRefreshes(_ count: Int) async {
-        while center.refreshCalls < count {
-            await Task.yield()
-        }
+    func waitForRefreshes(
+        _ count: Int, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await waitUntil("\(count) refreshes, saw \(center.refreshCalls)",
+                            sourceLocation: sourceLocation) { center.refreshCalls >= count }
     }
 
     func checkPulls(_ count: Int) async {
@@ -56,12 +57,10 @@ struct NotificationTapSyncTests {
             await harness.server.holdNextChanges()
             await controller.tapped(event)
             #expect(controller.consumeRoute() == expected)
-            await harness.server.waitForChangeCall(2)
+            try await harness.server.waitForChangeCall(2)
             #expect(store.refreshing)
             await harness.server.release()
-            while store.refreshing {
-                await Task.yield()
-            }
+            try await waitUntil("the refresh to finish") { !store.refreshing }
             #expect(store.freshness == .live)
             #expect(controller.route == nil)
             await harness.checkPulls(2)
@@ -91,9 +90,9 @@ struct NotificationTapSyncTests {
         if join {
             await harness.server.holdNextChanges()
             let active = Task { try await harness.store.refresh() }
-            await harness.server.waitForChangeCall(2)
+            try await harness.server.waitForChangeCall(2)
             let tap = Task { await harness.controller.tapped(event) }
-            await harness.waitForRefreshes(1)
+            try await harness.waitForRefreshes(1)
             #expect(harness.controller.route == nil)
             await harness.server.release()
             try await active.value
@@ -113,14 +112,14 @@ struct NotificationTapSyncTests {
         try await harness.store.refresh()
         await harness.server.holdNextChanges()
         let active = Task { try await harness.store.refresh() }
-        await harness.server.waitForChangeCall(2)
+        try await harness.server.waitForChangeCall(2)
         await harness.server.publish(second, seq: 2)
         await harness.server.publish(harness.request, seq: 3)
         let event = NotificationEvent(request: second, eventSeq: 2)
         let pushEvent = NotificationEvent(request: harness.request, eventSeq: 3)
         let tap = Task { await harness.controller.tapped(event) }
         let push = Task { await harness.push(pushEvent) }
-        await harness.waitForRefreshes(2)
+        try await harness.waitForRefreshes(2)
         #expect(harness.controller.route == nil)
         #expect(harness.center.alerts.isEmpty)
         await harness.server.release()
@@ -143,13 +142,13 @@ struct NotificationTapSyncTests {
             try await harness.store.refresh()
             await harness.server.holdNextChanges()
             let active = Task { try await harness.store.refresh() }
-            await harness.server.waitForChangeCall(2)
+            try await harness.server.waitForChangeCall(2)
             if publish {
                 await harness.server.publish(request, seq: 2)
             }
             let event = NotificationEvent(request: request, eventSeq: 1)
             let tap = Task { await harness.controller.tapped(event) }
-            await harness.waitForRefreshes(1)
+            try await harness.waitForRefreshes(1)
             await harness.server.release()
             try await active.value
             await tap.value
@@ -181,9 +180,9 @@ struct NotificationTapSyncTests {
         await harness.server.holdNextChanges()
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         let tap = Task { await harness.controller.tapped(event) }
-        await harness.server.waitForChangeCall(1)
+        try await harness.server.waitForChangeCall(1)
         let push = Task { await harness.push(event) }
-        await harness.waitForRefreshes(2)
+        try await harness.waitForRefreshes(2)
         harness.controller.deactivate()
         let account = try sameAccount ? event.accountId : AccountId("other")
         let next = try NotificationController(
@@ -210,19 +209,17 @@ struct NotificationTapSyncTests {
         let slow = Task {
             await harness.controller.tapped(NotificationEvent(request: other, eventSeq: 2))
         }
-        await harness.server.waitForChangeCall(2)
+        try await harness.server.waitForChangeCall(2)
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         await harness.controller.tapped(event)
         let route = NotificationRoute.review(event.requestId, revision: event.revision)
         #expect(harness.controller.route == route)
-        await harness.waitForRefreshes(2)
+        try await harness.waitForRefreshes(2)
         await harness.server.release()
         await slow.value
         #expect(harness.controller.route == route)
-        await harness.server.waitForChangeCall(3)
-        while harness.store.refreshing {
-            await Task.yield()
-        }
+        try await harness.server.waitForChangeCall(3)
+        try await waitUntil("the refresh to finish") { !harness.store.refreshing }
         await harness.checkPulls(3)
     }
 
@@ -235,7 +232,7 @@ struct NotificationTapSyncTests {
         let event = NotificationEvent(request: request, eventSeq: 1)
         await harness.server.holdNextChanges()
         let tap = Task { await harness.controller.tapped(event) }
-        await harness.server.waitForChangeCall(1)
+        try await harness.server.waitForChangeCall(1)
         now = deadline.addingTimeInterval(1)
         await harness.server.release()
         await tap.value
@@ -290,12 +287,12 @@ extension NotificationTapSyncTests {
         await harness.server.failChanges(true)
         await harness.server.holdNextChanges()
         let active = Task { try await harness.store.refresh() }
-        await harness.server.waitForChangeCall(2)
+        try await harness.server.waitForChangeCall(2)
         await harness.server.failChanges(false)
         await harness.server.publish(harness.request, seq: 2)
         let event = NotificationEvent(request: harness.request, eventSeq: 2)
         let tap = Task { await harness.controller.tapped(event) }
-        await harness.waitForRefreshes(1)
+        try await harness.waitForRefreshes(1)
         await harness.server.release()
         await #expect(throws: URLError.self) { try await active.value }
         await tap.value
@@ -377,7 +374,7 @@ extension NotificationTapSyncTests {
         let late = try mixedRequests()[0]
         await harness.server.holdNextChanges()
         let poll = Task { try await harness.store.refresh() }
-        await harness.server.waitForChangeCall(2)
+        try await harness.server.waitForChangeCall(2)
         await harness.server.publish(late, seq: 2)
         let link = Task { try await harness.store.refresh() }
         await Task.yield()

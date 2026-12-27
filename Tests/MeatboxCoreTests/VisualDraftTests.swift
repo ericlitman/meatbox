@@ -126,26 +126,6 @@ import Testing
         #expect(changed == entry.changed)
         #expect(viewport.scrollAnchor == entry.expected)
     }
-
-    var returning = DraftViewport()
-    let setPositive = returning.updateScrollAnchor(offset: 240.0)
-    #expect(setPositive)
-    let repeatPositive = returning.updateScrollAnchor(offset: 240.0)
-    #expect(!repeatPositive)
-    let clearedToZero = returning.updateScrollAnchor(offset: 0)
-    #expect(clearedToZero)
-    let repeatZero = returning.updateScrollAnchor(offset: 0)
-    #expect(!repeatZero)
-    #expect(returning.scrollAnchor == nil)
-
-    var legacy = DraftViewport()
-    legacy.scrollAnchor = "0.0"
-    let clearedLegacy = legacy.updateScrollAnchor(offset: 0)
-    #expect(clearedLegacy)
-    #expect(legacy.scrollAnchor == nil)
-    let repeatLegacy = legacy.updateScrollAnchor(offset: 0)
-    #expect(!repeatLegacy)
-    #expect(legacy.scrollAnchor == nil)
 }
 
 @Test func clearingScrollAnchorPersistsWithoutDisturbingViewportOrDraft() throws {

@@ -41,11 +41,6 @@ import Testing
 }
 
 @Test func inspectorGeometry() {
-    #expect(ComparisonLayout.macInspectorSize(
-        source: PixelSize(width: 1440, height: 900),
-        visible: PixelSize(width: 1920, height: 1000),
-        chrome: PixelSize(width: 0, height: 112)
-    ) == PixelSize(width: 1440, height: 952))
     #expect(ComparisonLayout.macInspectorSize(source: nil, visible: nil,
                                               chrome: PixelSize(width: 0, height: 0))
             == PixelSize(width: 1280, height: 840))

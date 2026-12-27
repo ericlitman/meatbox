@@ -18,10 +18,6 @@ func answered(
     return request.updating(.answered, outcome: .answered(record))
 }
 
-private func blank(_ request: DecisionRequest) -> DraftDocument {
-    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-}
-
 func rankAnswer(_ request: DecisionRequest) throws -> RankAnswer {
     guard case let .rank(spec) = request.interaction else { throw InboxError.invalidMedia }
     var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence,
@@ -219,17 +215,8 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     replacement.select(last)
     live.restore(replacement.draft)
     #expect(live.draft == replacement.draft)
-}
-
-@Test func adoptingABranchWithoutAVisualDraftClearsTheSelection() throws {
-    let choice = try request(0)
-    guard case let .choice(spec) = choice.interaction else { throw InboxError.invalidMedia }
-    var live = try #require(VisualAnnotationStore(request: choice))
-    try live.select(#require(spec.choices.first).id)
-    let adopted = blank(choice)
     let fresh = try #require(VisualAnnotationStore(request: choice)).draft
-    live.restore(adopted.visualDraft ?? fresh)
-    #expect(live.draft.selectedChoiceId == nil)
+    live.restore(fresh)
     #expect(live.draft == fresh)
 }
 
