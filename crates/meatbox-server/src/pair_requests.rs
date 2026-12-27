@@ -389,6 +389,7 @@ async fn status(
 ) -> Result<Json<Value>> {
     let end = deadline(proof.wait_seconds)?;
     loop {
+        let charged = pairing::charge(&db.attempts, addr)?;
         let changed = db.changed.notified();
         let request = id.clone();
         let input = proof.clone();
@@ -397,19 +398,13 @@ async fn status(
         } else {
             Access::Read
         };
-        let result = db
+        let (status, expires) = db
             .clone()
             .transaction(access, move |conn, account| {
                 Ok((poll(conn, account, &request, &input)?, true))
             })
-            .await;
-        let (status, expires) = match result {
-            Err(e) if e.0 == StatusCode::FORBIDDEN => {
-                pairing::charge(&db.attempts, addr)?;
-                return Err(e);
-            }
-            other => other?,
-        };
+            .await?;
+        pairing::refund(&db.attempts, addr, charged);
         if status != "pending" || Instant::now() >= end {
             return Ok(Json(json!({"status":status})));
         }
