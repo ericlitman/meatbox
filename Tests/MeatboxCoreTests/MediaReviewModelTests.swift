@@ -233,3 +233,43 @@ private func revoking(_ request: DecisionRequest, _ safe: [Bool]) throws -> Deci
                          attachmentDigest: media.digest)
     #expect(source.webBrief != nil && tagged.sample(for: item)?.presentation == .playback)
 }
+
+private struct VideoShape {
+    let width: Double
+    let height: Double
+    var transform = CGAffineTransform.identity
+    var expected = 16.0 / 9
+}
+
+private let videoShapes: [VideoShape] = {
+    let tall = 602.0 / 1280
+    let quarter = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 602, ty: 0)
+    let threeQuarters = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 1280)
+    let half = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 602, ty: 1280)
+    let mirrored = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 602, ty: 0)
+    return [
+        VideoShape(width: 602, height: 1280, expected: tall),
+        VideoShape(width: 1280, height: 720),
+        VideoShape(width: 1280, height: 602, transform: quarter, expected: tall),
+        VideoShape(width: 1280, height: 602, transform: threeQuarters, expected: tall),
+        VideoShape(width: 602, height: 1280, transform: half, expected: tall),
+        VideoShape(width: 602, height: 1280, transform: mirrored, expected: tall),
+        VideoShape(width: 100, height: 100, transform: .init(scaleX: 2, y: 1), expected: 2),
+        VideoShape(width: 0, height: 720),
+        VideoShape(width: 1000, height: 0),
+        VideoShape(width: -1000, height: 720),
+        VideoShape(width: 1000, height: -720),
+        VideoShape(width: .nan, height: 720),
+        VideoShape(width: .infinity, height: 720),
+        VideoShape(width: 1000, height: .infinity),
+        VideoShape(width: 1000, height: 720, transform: .init(scaleX: 0, y: 0)),
+        VideoShape(width: 1000, height: 720, transform: .init(scaleX: .nan, y: 1)),
+    ]
+}()
+
+@Test(arguments: videoShapes)
+private func videoShape(_ shape: VideoShape) {
+    let size = CGSize(width: shape.width, height: shape.height)
+    let ratio = VideoGeometry.aspectRatio(naturalSize: size, preferredTransform: shape.transform)
+    #expect(abs(ratio - shape.expected) < 1e-9)
+}

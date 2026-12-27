@@ -76,7 +76,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                         attachments(card)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .environment(\.evidencePlayers, players)
+                    .evidencePlayback(players)
                 }
             }
             #if os(macOS)

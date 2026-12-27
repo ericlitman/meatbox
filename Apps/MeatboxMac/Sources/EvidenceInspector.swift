@@ -3,7 +3,29 @@ import MeatboxCore
 import SwiftUI
 
 @MainActor final class EvidencePlayers {
-    var byKey: [String: AVPlayer] = [:]
+    var byKey: [String: MediaPlayerController] = [:]
+    #if os(macOS)
+        var system: [String: AVPlayer] = [:]
+    #endif
+    var inspecting = false
+
+    func pause() {
+        byKey.values.forEach { $0.rest() }
+        #if os(macOS)
+            system.values.forEach { $0.pause() }
+        #endif
+    }
+
+    deinit {
+        if !byKey.isEmpty {
+            Task { @MainActor [byKey] in byKey.values.forEach { $0.stop() } }
+        }
+        #if os(macOS)
+            if !system.isEmpty {
+                Task { @MainActor [system] in system.values.forEach { $0.pause() } }
+            }
+        #endif
+    }
 }
 
 extension EnvironmentValues {
@@ -31,6 +53,14 @@ final class EvidenceInspectorChrome {
 }
 
 extension View {
+    func evidencePlayback(_ players: EvidencePlayers) -> some View {
+        environment(\.evidencePlayers, players).onDisappear {
+            if !players.inspecting {
+                players.pause()
+            }
+        }
+    }
+
     func evidenceInspector(
         isPresented: Binding<Bool>, item: Attachment? = nil, blind: Bool = false,
         title: String = "", @ViewBuilder content: @escaping () -> some View
@@ -69,17 +99,24 @@ private struct EvidencePresentation<Inspector: View>: ViewModifier {
     let title: String
     let inspector: () -> Inspector
     @Environment(\.evidenceSelection) private var selection
+    @Environment(\.evidencePlayers) private var players
 
     #if os(iOS)
         private var coversScreen: Bool {
             guard let item else { return true }
-            return (selection?.items ?? [item]).contains {
-                $0.isHTML || $0.mediaType.hasPrefix("image/")
-            }
+            return (selection?.items ?? [item]).contains(where: \.isVisual)
         }
     #endif
 
     func body(content: Content) -> some View {
+        presentation(content).onChange(of: isPresented) {
+            if isPresented {
+                players?.inspecting = true
+            }
+        }
+    }
+
+    @ViewBuilder private func presentation(_ content: Content) -> some View {
         let view = EvidenceInspector(item: item, blind: blind, title: title, content: inspector)
             .environment(\.isEnabled, true)
         #if os(macOS)
@@ -102,6 +139,7 @@ private struct EvidenceInspector<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
     @Environment(\.evidenceSelection) private var selection
+    @Environment(\.evidencePlayers) private var players
     @State private var chosen: Int?
     @State private var chrome = EvidenceInspectorChrome()
 
@@ -167,6 +205,7 @@ private struct EvidenceInspector<Content: View>: View {
         .foregroundStyle(palette.text)
         .background(palette.well)
         .onDisappear {
+            players?.inspecting = false
             if let chosen {
                 selection?.index.wrappedValue = chosen
             }
@@ -183,6 +222,7 @@ private struct EvidenceInspector<Content: View>: View {
         guard let selection else { return nil }
         let index = Binding(get: { chosen ?? selection.index.wrappedValue }, set: { next in
             guard next != chosen ?? selection.index.wrappedValue else { return }
+            players?.pause()
             chosen = next
             chrome.reset()
         })

@@ -1,5 +1,4 @@
 @preconcurrency import AVFoundation
-import AVKit
 import Combine
 @preconcurrency import ImageIO
 import MeatboxCore
@@ -12,8 +11,8 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage, URL), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
-         file(URL)
+    case loading, failed, image(UIImage, URL), text(EvidenceText, Bool, URL),
+         audio(MediaPlayerController, URL), video(MediaPlayerController, URL), file(URL)
 
     var resolved: Bool {
         switch self {
@@ -31,10 +30,11 @@ struct IOSAttachmentView: View {
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.displayScale) private var scale
     @Environment(\.evidencePlayers) private var players
+    @Environment(\.inspectingEvidence) private var inspecting
+    @AppStorage("playbackRate") private var rate = 1.0
     @State private var expanded = false
     @State private var content = AttachmentContent.loading
     @State private var source: Attachment?
-    @State private var status = AVPlayer.TimeControlStatus.paused
     @State private var previewURL: URL?
     @State private var retries = 0
 
@@ -42,11 +42,11 @@ struct IOSAttachmentView: View {
         BlindMetadataSanitizer.mimeType(attachment.mediaType)
     }
 
-    private var player: AVPlayer? {
-        if case let .media(player, _) = content {
-            return player
+    private var controller: MediaPlayerController? {
+        switch content {
+        case let .audio(controller, _), let .video(controller, _): controller
+        default: nil
         }
-        return nil
     }
 
     var body: some View {
@@ -93,9 +93,20 @@ struct IOSAttachmentView: View {
                     } inspector: {
                         ScrollView { text(preview, truncated: truncated, file: file) }
                     }
-                case let .media(player, _):
+                case let .video(controller, _):
+                    EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
+                        if !expanded {
+                            VideoPicture(controller: controller, label: label)
+                        }
+                    } inspector: {
+                        ExpandedPlayback(controller: controller, label: label)
+                    }
+                    if !inspecting {
+                        controls(controller)
+                    }
+                case let .audio(controller, _):
                     EvidenceHeading(item: attachment, blind: request.blinded)
-                    media(player)
+                    controls(controller)
                 case let .file(file):
                     EvidenceHeading(item: attachment, blind: request.blinded)
                     document(file)
@@ -105,32 +116,17 @@ struct IOSAttachmentView: View {
         .task(id: AttachmentLoad(attachment: attachment, attempt: refreshes + retries)) {
             await load()
         }
-        .onReceive(timeControl) { status = $0 }
-        .onReceive(finished) { _ in
-            player?.pause()
-            player?.seek(to: .zero)
-        }
         .onReceive(playbackFailures) { _ in fallBack() }
         .onDisappear {
-            player?.pause()
+            if !inspecting, !expanded {
+                controller?.rest()
+            }
         }
         .quickLookPreview($previewURL)
     }
 
-    private var timeControl: AnyPublisher<AVPlayer.TimeControlStatus, Never> {
-        guard let player else { return Empty().eraseToAnyPublisher() }
-        return player.publisher(for: \.timeControlStatus).eraseToAnyPublisher()
-    }
-
-    private var finished: AnyPublisher<Notification, Never> {
-        guard let item = player?.currentItem else { return Empty().eraseToAnyPublisher() }
-        return NotificationCenter.default
-            .publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
-            .eraseToAnyPublisher()
-    }
-
     private var playbackFailures: AnyPublisher<Void, Never> {
-        guard let player, let item = player.currentItem else {
+        guard let player = controller?.player, let item = player.currentItem else {
             return Empty().eraseToAnyPublisher()
         }
         let itemFailed = item.publisher(for: \.status).filter { $0 == .failed }.map { _ in () }
@@ -144,19 +140,20 @@ struct IOSAttachmentView: View {
     }
 
     private func fallBack() {
-        guard case let .media(player, file) = content else { return }
-        player.pause()
-        player.replaceCurrentItem(with: nil)
-        players?.byKey[attachment.contentKey] = nil
-        status = .paused
-        content = .file(file)
+        switch content {
+        case let .audio(controller, file), let .video(controller, file):
+            controller.stop()
+            players?.byKey[attachment.contentKey] = nil
+            expanded = false
+            content = .file(file)
+        default: break
+        }
     }
 
     private func load() async {
         if source != attachment {
-            player?.pause()
+            controller?.rest()
             content = .loading
-            status = .paused
             source = attachment
         } else if content.resolved {
             return
@@ -190,15 +187,32 @@ struct IOSAttachmentView: View {
             } ?? .file(typed)
         }
         if type.hasPrefix("audio/") || type.hasPrefix("video/") {
-            let asset = AVURLAsset(url: typed,
-                                   options: [AVURLAssetOverrideMIMETypeKey: attachment.mediaType])
-            guard await (try? asset.load(.isPlayable)) == true else { return .file(typed) }
-            let player = players?.byKey[attachment.contentKey]
-                ?? AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            players?.byKey[attachment.contentKey] = player
-            return .media(player, typed)
+            guard let controller = try await playable() else { return .file(typed) }
+            return type.hasPrefix("video/") ? .video(controller, typed) : .audio(controller, typed)
         }
         return .file(typed)
+    }
+
+    private func playable() async throws -> MediaPlayerController? {
+        if let controller = players?.byKey[attachment.contentKey] {
+            return controller
+        }
+        guard case let .present(media) = attachment.availability, let files else { return nil }
+        let controller = IOSMediaPlayerController()
+        do {
+            let playback = try await MediaPlayerController.playback(
+                media, mediaType: type, blind: request.blinded, store: files, refresh: false
+            )
+            guard try await playback.asset.load(.isPlayable) else { return nil }
+            try await controller.load(playback, title: label, blind: request.blinded,
+                                      restoring: MediaPlaybackState(rate: Float(rate)))
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
+        try Task.checkCancellation()
+        players?.byKey[attachment.contentKey] = controller
+        return controller
     }
 
     nonisolated static func thumbnail(_ file: URL, edge: CGFloat) async -> CGImage? {
@@ -227,21 +241,9 @@ struct IOSAttachmentView: View {
         }
     }
 
-    @ViewBuilder private func media(_ player: AVPlayer) -> some View {
-        let playing = status != .paused
-        if type.hasPrefix("video/") {
-            VideoPlayer(player: player)
-                .aspectRatio(16 / 9, contentMode: .fit)
-        }
-        Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
-            if playing {
-                player.pause()
-            } else {
-                player.play()
-            }
-        }
-        .frame(minHeight: 44)
-        .accessibilityLabel(playing ? "Pause \(label)" : "Play \(label)")
+    private func controls(_ controller: MediaPlayerController) -> some View {
+        PlaybackControls(controller: controller, label: label)
+            .padding(.horizontal, 12).padding(.bottom, 12)
     }
 
     private func document(_ file: URL) -> some View {
