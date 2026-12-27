@@ -430,7 +430,12 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 )
             });
             let (data, failed) = match outcome {
-                Ok(v) => (v, false),
+                Ok(mut v) => {
+                    if matches!(name, "ask" | "updates") {
+                        t3_binding::offer_wake_change(&db, &mut v);
+                    }
+                    (v, false)
+                }
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
                 Err(e) => {
                     let mut details = e.body();

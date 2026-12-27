@@ -263,7 +263,6 @@ async fn rest(auth: Auth, args: Value, challenge: bool) -> Result<Response> {
 }
 
 struct WebhookBinding {
-    conversation: String,
     version: u32,
     installation: String,
     project: String,
@@ -907,35 +906,50 @@ fn attempt(
     Ok(result)
 }
 
-pub(super) fn refresh_wake(db: &App, event: &str) -> Result<()> {
+pub(super) fn offer_wake_change(db: &App, result: &mut Value) {
+    let conversation = result["request"]["identity"]["conversationId"]
+        .as_str()
+        .or(result["updates"][0]["conversationId"].as_str());
+    let refused = conversation
+        .filter(|_| result["setup"].is_null())
+        .and_then(|conversation| refresh_wake(db, conversation).ok().flatten());
+    if let Some(change) = refused {
+        result["setup"] = json!({"schedule_task":change});
+        result["nextAction"] = json!(
+            "Call schedule_task once with setup.schedule_task unchanged. \
+             It updates the message that wakes this thread."
+        );
+    }
+}
+
+pub(super) fn refresh_wake(db: &App, conversation: &str) -> Result<Option<Value>> {
     let bound = db.run(Access::Read, |conn, account| {
         let row = conn
             .query_row(
-                "SELECT b.conversation_id,b.route_version,b.installation_id,b.t3_project_id,
+                "SELECT b.route_version,b.installation_id,b.t3_project_id,
                 b.thread_id,b.task_id,b.dedupe_verified,c.verified_conversation_link,
                 i.environment_id,t.expected_json->>'$.prompt'
-                FROM delivery_events e JOIN conversation_routes c USING(account_id,conversation_id)
+                FROM conversation_routes c
                 JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
                 JOIN t3_installations i USING(account_id,installation_id)
                 JOIN credentials a ON a.account_id=i.account_id AND a.credential_id=i.credential_id
                 JOIN t3_scheduled_tasks t ON t.installation_id=b.installation_id
                 AND t.task_id=b.task_id
-                WHERE e.account_id=? AND e.event_id=? AND c.transport='webhook'
+                WHERE c.account_id=? AND c.conversation_id=? AND c.transport='webhook'
                 AND i.revoked_at IS NULL AND a.revoked_at IS NULL
                 AND (a.expires_at IS NULL OR a.expires_at>?)",
-                params![account.account_id, event, now()],
+                params![account.account_id, conversation, now()],
                 |r| {
                     Ok(WebhookBinding {
-                        conversation: r.get(0)?,
-                        version: r.get(1)?,
-                        installation: r.get(2)?,
-                        project: r.get(3)?,
-                        thread: r.get(4)?,
-                        task: r.get(5)?,
-                        verified: r.get(6)?,
-                        link: r.get(7)?,
-                        environment: r.get(8)?,
-                        prompt: r.get(9)?,
+                        version: r.get(0)?,
+                        installation: r.get(1)?,
+                        project: r.get(2)?,
+                        thread: r.get(3)?,
+                        task: r.get(4)?,
+                        verified: r.get(5)?,
+                        link: r.get(6)?,
+                        environment: r.get(7)?,
+                        prompt: r.get(8)?,
                     })
                 },
             )
@@ -943,10 +957,10 @@ pub(super) fn refresh_wake(db: &App, event: &str) -> Result<()> {
         Ok((row, false))
     })?;
     let Some(bound) = bound.filter(|b| !b.verified || is_retired_webhook_prompt(&b.prompt)) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(grant) = (db.t3)(&db.account.account_id).map_err(|_| RECONNECT)? else {
-        return Ok(());
+        return Ok(None);
     };
     let expected = webhook_task(&db.account.account_id, &bound.link);
     let unchanged = |task: &Value| {
@@ -957,7 +971,7 @@ pub(super) fn refresh_wake(db: &App, event: &str) -> Result<()> {
     let mut client = Client::open(grant, &bound.environment, None)?;
     let mut task = client.task(&bound.task)?;
     if !unchanged(&task) {
-        return Ok(());
+        return Ok(None);
     }
     if task["prompt"] != WAKE_INSTRUCTIONS {
         let mut change = json!({"environmentId":bound.environment,"scheduledTaskId":bound.task,
@@ -966,10 +980,12 @@ pub(super) fn refresh_wake(db: &App, event: &str) -> Result<()> {
         if title_from_prompt {
             change["title"] = json!(WAKE_INSTRUCTIONS);
         }
-        client.call("schedule_task", change, None)?;
+        if client.call("schedule_task", change.clone(), None).is_err() {
+            return Ok(Some(change));
+        }
         task = client.task(&bound.task)?;
         if task["prompt"] != WAKE_INSTRUCTIONS || !unchanged(&task) {
-            return Ok(());
+            return Ok(None);
         }
     }
     let fingerprint = digest(meatbox_core::canonical_json(&task));
@@ -985,11 +1001,11 @@ pub(super) fn refresh_wake(db: &App, event: &str) -> Result<()> {
                 fingerprint,
                 delivery_age(&task),
                 account.account_id,
-                bound.conversation,
+                conversation,
                 bound.version
             ],
         )?;
-        Ok(((), true))
+        Ok((None, true))
     })
 }
 

@@ -55,7 +55,8 @@ Only a matching, unexpired permission grant authorizes spending.
    `routeReady: false` means the request will stage.
 4. Call `ask` with the checked manifest and a stable `idempotencyKey`.
 5. If the request is `staged`, the owner cannot see it yet.
-   [Connect its return route](references/t3.md#connect-a-staged-request). If a call is refused,
+   [Connect its return route](references/t3.md#connect-a-staged-request). If a published result
+   has `setup`, [update the old task](references/t3.md#update-an-old-task). If a call is refused,
    follow the `fix` in the error. See [refusals](references/t3.md#refusals).
 
 Use [`revise` or `cancel`](references/formats.md#http-mcp) when a request changes or no longer

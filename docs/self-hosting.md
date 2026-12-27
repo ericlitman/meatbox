@@ -210,7 +210,9 @@ A webhook task from an earlier version keeps its old text until Meatbox next wak
 With a T3 grant that covers the thread's permissions, Meatbox then changes only the text of the
 task. It leaves a task that you edited alone. T3 refuses the change when the thread has more
 permissions than the grant. `meatbox setup t3` creates a grant that covers threads that ask for
-approval. Otherwise the text changes when the thread connects again. The old text still works.
+approval. For other threads, `ask` and the MCP `updates` tool then return the change as
+`setup.schedule_task`, and the thread's own agent makes it. Without a grant, the text changes when
+the thread connects again. The old text still works.
 
 With Connect on, Meatbox posts only account, request ID, event ID and thread link.
 The task queues a continuing session and deduplicates on event ID. When a T3 grant is
