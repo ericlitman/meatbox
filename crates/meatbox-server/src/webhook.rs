@@ -278,6 +278,9 @@ fn attempt(
     if stopping.load(Ordering::Acquire) {
         return Ok(None);
     }
+    if job.task.is_some() && job.delivery == "saved" {
+        let _ = t3_binding::refresh_wake(&worker, &job.event_id);
+    }
     let current = worker.run(Access::Write, |conn, account| {
         let Some(mut current) = select(conn, account, Some(&job), "[]")? else {
             return Ok((None, false));

@@ -451,6 +451,21 @@ impl Fixture {
             .await;
         r["event"]["eventId"].as_str().unwrap().into()
     }
+    fn wakes(&self, event: &str) -> usize {
+        let account: String = self
+            .db
+            .query_row("SELECT account_id FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        let key = json!([account, self.environment, THREAD, event]).to_string();
+        let direct = format!("meatbox-{}", hex::encode(Sha256::digest(key)));
+        let peer = self.peer.lock().unwrap();
+        let hooks: HashSet<_> = peer.hooks.iter().map(Value::to_string).collect();
+        let sent = peer
+            .messages
+            .iter()
+            .filter(|m| m["clientRequestId"] == direct);
+        sent.count() + hooks.iter().filter(|wake| wake.contains(event)).count()
+    }
     async fn artifact(&self) -> String {
         let result = self
             .post(
@@ -1139,21 +1154,18 @@ async fn owner_binds_both_transports_without_publishing_for_the_publisher() {
             }
         })
         .await;
-        let wake: Value = {
+        {
             let peer = f.peer.lock().unwrap();
             if hook {
-                peer.hooks[0].clone()
+                assert_eq!(peer.hooks[0]["requestId"], rid);
+                assert_eq!(peer.hooks[0]["eventId"], eid);
             } else {
-                let text = peer.messages[0]["message"].as_str().unwrap();
-                serde_json::from_str(
-                    text.strip_prefix(meatbox_harness::WAKE_INSTRUCTIONS)
-                        .unwrap(),
-                )
-                .unwrap()
+                assert_eq!(
+                    peer.messages[0]["message"],
+                    meatbox_harness::WAKE_INSTRUCTIONS
+                );
             }
-        };
-        assert_eq!(wake["requestId"], rid);
-        assert_eq!(wake["eventId"], eid);
+        }
         let path = format!("/v1/events/{eid}");
         let fetched = f.authenticated(token, "GET", &path, Body::empty()).await;
         assert_eq!(
@@ -2940,14 +2952,6 @@ fn card(key: &str, project: &str) -> Value {
         "evidence":{"attachments":[]},"interaction":{"kind":"response"}}})
 }
 
-fn wakes(peer: &Peer, event: &str) -> usize {
-    let deduplicated: HashSet<_> = peer.hooks.iter().map(Value::to_string).collect();
-    let sent = peer.messages.iter().map(|m| m["message"].to_string());
-    sent.chain(deduplicated)
-        .filter(|wake| wake.contains(event))
-        .count()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn cross_project() {
     for (hook, claimed, in_manifest) in [
@@ -2990,7 +2994,7 @@ async fn cross_project() {
         );
         let rid = first["requestId"].as_str().unwrap();
         let eid = f.answer(rid, None).await;
-        wait(|| wakes(&f.peer.lock().unwrap(), &eid) == 1).await;
+        wait(|| f.wakes(&eid) == 1).await;
         let read = call("get", json!({"requestId":rid,"eventId":eid})).await;
         assert_eq!(read["event"]["eventId"], eid, "{read}");
         let ack = call("ack", json!({"eventId":eid})).await;
@@ -3016,7 +3020,7 @@ async fn cross_project() {
             )
             .await;
         let question = asked["event"]["eventId"].as_str().unwrap();
-        wait(|| wakes(&f.peer.lock().unwrap(), question) == 1).await;
+        wait(|| f.wakes(question) == 1).await;
         let reply = call(
             "reply",
             json!({"requestId":rid,"eventId":question,"text":"The first"}),
@@ -3037,7 +3041,7 @@ async fn cross_project() {
         )
         .await;
         assert_eq!(cancelled["outcome"]["kind"], "cancelled", "{cancelled}");
-        assert_eq!(wakes(&f.peer.lock().unwrap(), &eid), 1);
+        assert_eq!(f.wakes(&eid), 1);
     }
 }
 
@@ -3161,10 +3165,10 @@ async fn removing_either_project_holds_delivery() {
         } else {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert_eq!(wakes(&f.peer.lock().unwrap(), &eid), 0);
+        assert_eq!(f.wakes(&eid), 0);
         f.connect_projects(&projects).await;
         if hook {
-            wait(|| wakes(&f.peer.lock().unwrap(), &eid) == 1).await;
+            wait(|| f.wakes(&eid) == 1).await;
         }
     }
 }

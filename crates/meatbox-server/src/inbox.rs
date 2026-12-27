@@ -566,16 +566,20 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let mut result = create_request(conn, account, caller, input, None, false)?;
         if result["routeReady"] == false {
-            let route = &result["request"]["returnRoute"];
+            let link = result["request"]["returnRoute"]["verifiedConversationLink"]
+                .as_str()
+                .ok_or(INTERNAL)?;
+            let task = meatbox_harness::webhook_task(&account.account_id, link);
             let issue = t3_binding::route_issue(
                 conn,
                 account,
                 caller,
-                route["verifiedConversationLink"].as_str().ok_or(INTERNAL)?,
+                link,
                 result["projectId"].as_str().ok_or(INTERNAL)?,
                 claimed.as_deref(),
                 granted,
             )?;
+            result["setup"] = json!({"schedule_task":task});
             if let Some(issue) = issue {
                 result["routeIssue"] = issue;
             }

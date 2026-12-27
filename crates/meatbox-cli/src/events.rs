@@ -34,6 +34,11 @@ pub enum Command {
         )
     )]
     Listen(Listen),
+    #[command(
+        about = "List this T3 thread's updates that wait for acknowledgement, oldest first",
+        after_help = "meatbox updates"
+    )]
+    Updates,
     #[command(about = "Acknowledge an event", after_help = "meatbox ack evt_id")]
     Ack {
         #[arg(help = "Event ID")]
@@ -189,6 +194,27 @@ fn poll(client: &Client, id: &RequestId, deadline: Option<Instant>, ack: bool) -
     }
 }
 
+fn updates(client: &Client) -> Result<Value> {
+    let link = client
+        .t3
+        .verify_deep_link()
+        .ok_or_else(|| invalid("run meatbox updates in a T3 thread"))?;
+    let owner = client.t3.resolve_identity()?;
+    let pending = client.get(&format!(
+        "/v1/events?state=pending&ownerConsumerId={}&limit={}",
+        segment(owner.as_str()),
+        u32::MAX
+    ))?;
+    let mut updates = vec![];
+    for raw in pending["events"].as_array().ok_or("missing events")? {
+        let event: EventEnvelope = serde_json::from_value(raw.clone())?;
+        let mut update = client.get(&format!("/v1/events/{}", segment(event.event_id.as_str())))?;
+        update["requestId"] = json!(request_of(&event)?);
+        updates.push(update);
+    }
+    Ok(json!({"account":client.account()?,"threadLink":link,"updates":updates}))
+}
+
 impl Listen {
     fn deliver(
         &self,
@@ -335,6 +361,7 @@ impl Command {
                 timeout,
                 ack,
             } => wait_for(client, &request_id, timeout, ack)?,
+            Self::Updates => updates(client)?,
             Self::Ack { event_id } => {
                 let raw = client.get(&format!("/v1/events/{}", segment(event_id.as_str())))?;
                 let event: EventEnvelope = serde_json::from_value(raw)?;
