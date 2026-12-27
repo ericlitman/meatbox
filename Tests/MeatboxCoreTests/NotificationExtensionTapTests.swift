@@ -38,7 +38,7 @@ extension NotificationTapSyncTests {
         await harness.server.holdNextChanges()
         await controller.tapped(event)
         #expect(controller.consumeRoute() == expected)
-        await harness.server.waitForChangeCall(3)
+        try await harness.server.waitForChangeCall(3)
         #expect(store.refreshing)
         if state == .open {
             #expect(store.savedSummaries[row.id.stringValue] == summary)
@@ -49,9 +49,7 @@ extension NotificationTapSyncTests {
         #expect(cached == service.blob(media.digest))
         _ = try VerifiedImage.decode(cached, media: media, maxPixelSize: 156)
         await harness.server.release()
-        while store.refreshing {
-            await Task.yield()
-        }
+        try await waitUntil("the refresh to finish") { !store.refreshing }
     }
 
     private func cacheImage(_ bytes: Data, at blob: URL) throws {

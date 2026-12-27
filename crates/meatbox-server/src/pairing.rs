@@ -9,6 +9,7 @@ pub(super) fn routes(db: App) -> Router<App> {
     Router::new()
         .route("/v1/pair/inspect", post(inspect))
         .route("/v1/pair/exchange", post(exchange))
+        .route("/v1/pair/grants/exchange", post(publisher_grants::exchange))
         .route_layer(middleware::from_fn_with_state(db, limit))
 }
 
@@ -21,15 +22,7 @@ async fn limit(
     let charged = charge(&db.attempts, addr)?;
     let response = next.run(request).await;
     if response.status().is_success() {
-        if let Some(times) = db
-            .attempts
-            .lock()
-            .ok()
-            .as_mut()
-            .and_then(|attempts| attempts.get_mut(&addr.ip()))
-        {
-            times.retain(|t| *t != charged);
-        }
+        refund(&db.attempts, addr, charged);
     }
     Ok(response)
 }
@@ -198,4 +191,14 @@ pub(super) fn charge(map: &db::Attempts, addr: SocketAddr) -> Result<Instant> {
         times.push(charged);
     }
     Ok(charged)
+}
+
+pub(super) fn refund(map: &db::Attempts, addr: SocketAddr, charged: Instant) {
+    if let Ok(mut attempts) = map.lock() {
+        if let Some(times) = attempts.get_mut(&addr.ip()) {
+            if let Some(index) = times.iter().position(|t| *t == charged) {
+                times.remove(index);
+            }
+        }
+    }
 }

@@ -3,10 +3,6 @@ import Foundation
 import TearPBT
 import Testing
 
-private func blank(_ request: DecisionRequest) -> DraftDocument {
-    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-}
-
 private typealias CheckEntry = DeviceCheckEngine.CheckEntry
 
 private func saved(

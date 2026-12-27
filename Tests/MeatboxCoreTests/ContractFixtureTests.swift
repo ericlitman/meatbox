@@ -164,6 +164,11 @@ private func verifyLifecycle(
         ("HTTPS://testflight.apple.com/join/a", true), ("https://user:pass@example.org", false),
         ("https://a@b@example.org", false), ("http://example.org", false),
         ("ftp://example.org", false), ("itms-beta:///bad", false), ("https://example.org:", false),
+        ("ITMS-BETA://beta.apple.com/a", true),
+        ("itms-beta://beta.itunes.apple.com/v1/app/1", true),
+        ("https://", false),
+        ("https://testflight.apple.com/join/ex ample", false),
+        ("https://user@testflight.apple.com/join/example", false),
     ]
     for (link, valid) in links {
         interaction["appLinkUrl"] = .string(link)
