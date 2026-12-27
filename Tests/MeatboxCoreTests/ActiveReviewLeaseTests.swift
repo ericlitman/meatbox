@@ -26,7 +26,7 @@ import Testing
     await controller.resumeReview()
     #expect(controller.state.review?.requestId == first)
     let asserted = await server.leases.count
-    await server.waitForLeases(asserted + 1)
+    try await server.waitForLeases(asserted + 1)
     let leases = await server.leases
     let changes = leases.enumerated()
         .filter { $0.offset == 0 || leases[$0.offset - 1] != $0.element }
@@ -54,7 +54,7 @@ import Testing
     await controller.leaveAccount()
     await controller.setActiveReview(request.identity.requestId, surface: UUID())
     await controller.resumeReview()
-    await server.waitForLeases(2)
+    try await server.waitForLeases(2)
     #expect(await server.leases == [request.identity.requestId, nil])
     #expect(controller.state.review == nil)
 }

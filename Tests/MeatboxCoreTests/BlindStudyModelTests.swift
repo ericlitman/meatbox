@@ -37,10 +37,6 @@ private extension BlindStudyEngine {
     }
 }
 
-private func blank(_ request: DecisionRequest) -> DraftDocument {
-    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-}
-
 private func study(
     _ spec: RankSpec,
     _ request: DecisionRequest,

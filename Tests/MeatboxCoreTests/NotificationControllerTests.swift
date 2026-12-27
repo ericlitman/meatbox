@@ -76,13 +76,9 @@ private func liveState() -> NotificationState {
     await harness.server.holdRegistrations()
     await harness.server.failDeletes(true)
     let registering = Task { await controller.didRegister(Data([1])) }
-    while await harness.server.tokens.isEmpty {
-        await Task.yield()
-    }
+    try await waitUntil("the token registration") { await !harness.server.tokens.isEmpty }
     let removing = Task { await controller.disconnect() }
-    while controller.state.registration != .removalPending {
-        await Task.yield()
-    }
+    try await waitUntil("the pending removal") { controller.state.registration == .removalPending }
     await harness.server.release()
     await registering.value
     await removing.value

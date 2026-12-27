@@ -68,6 +68,7 @@ struct NotchGeometryTests {
         #expect(layout.bridge == nil)
         let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
         #expect(lower.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
+        #expect(lower.frame(for: .collapsed) == CGRect(x: -906, y: 522, width: 212, height: 28))
         #expect(lower.frame(for: .wide).maxY == lower.bridge?.minY)
         #expect(lower.frame(for: .pairing(details: false)).height == 364)
         #expect(lower.frame(for: .pairing(details: true)).height == 520)
@@ -284,33 +285,6 @@ extension NotchGeometryTests {
             }
         }
     #endif
-
-    @Test func collapsedAlignmentAndHotZones() {
-        let flush = geometry(screen)
-        let flushCollapsed = flush.frame(for: .collapsed)
-        #expect(flush.bridge == nil)
-        #expect(flushCollapsed.maxY == flush.top && flushCollapsed.midX == flush.center)
-        #expect(flush.hotZoneContains(CGPoint(x: flush.center, y: flush.top + 0.5)))
-        #expect(!flush.hotZoneContains(CGPoint(x: flush.center, y: flush.top)))
-
-        let bridged = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
-        let bridgedCollapsed = bridged.frame(for: .collapsed)
-        #expect(bridged.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
-        #expect(bridgedCollapsed == CGRect(x: -906, y: 522, width: 212, height: 28))
-        #expect(bridgedCollapsed.maxY == bridged.bridge?.minY)
-        #expect(bridgedCollapsed.midX == bridged.center)
-        #expect(bridged.hotZoneContains(CGPoint(x: bridged.center, y: bridged.top + 0.5)))
-        #expect(!bridged.hotZoneContains(CGPoint(x: bridged.center, y: bridged.top)))
-
-        let flat = NotchGeometry(frame: screen, visible: screen, scale: 2,
-                                 inset: 0, left: nil, right: nil)
-        let flatCollapsed = flat.frame(for: .collapsed)
-        #expect(flat.bridge == nil)
-        #expect(flatCollapsed.maxY == flat.top && flatCollapsed.midX == flat.center)
-        #expect(flat.hotZoneContains(CGPoint(x: flatCollapsed.minX, y: screen.maxY)))
-        #expect(!flat.hotZoneContains(CGPoint(x: flatCollapsed.maxX, y: screen.maxY)))
-        #expect(!flat.hotZoneContains(CGPoint(x: flat.center, y: screen.maxY - 1)))
-    }
 
     @Test(arguments: [1.0, 1.25, 1.5, 2, 3])
     func collapsedConstrainedAndScaled(scale: CGFloat) {

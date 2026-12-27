@@ -3,12 +3,6 @@ import Foundation
 import os
 import Testing
 
-private struct Offline: DraftTransport {
-    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
-        throw URLError(.notConnectedToInternet)
-    }
-}
-
 private final class Peer: DraftTransport {
     let calls = OSAllocatedUnfairLock(initialState: 0)
     let entered: AsyncStream<Void>.Continuation
@@ -83,7 +77,7 @@ private struct Fixture {
 @MainActor @Test func failedSaveKeepsEditForNextSave() throws {
     let fixture = try Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: OfflineDraftTransport())
     let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
     let path = fixture.account.draft(fixture.request.identity.requestId,
                                      revision: fixture.request.revision.revision)
@@ -138,7 +132,7 @@ private struct Fixture {
 @MainActor @Test func failedLocalSaveDuringFlushIsNotReportedAsSaved() async throws {
     let fixture = try Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: OfflineDraftTransport())
     let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
     let path = fixture.account.draft(fixture.request.identity.requestId,
                                      revision: fixture.request.revision.revision)
@@ -156,7 +150,7 @@ private struct Fixture {
         $0.identity.requestId != fixture.request.identity.requestId
     })
     let foreign = try DraftDocument(request: other, updatedAt: Timestamp.instant(Date()))
-    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: OfflineDraftTransport())
     let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
     session.update { $0.generalNote = "first" }
     let path = fixture.account.draft(fixture.request.identity.requestId,
@@ -184,7 +178,7 @@ private struct Fixture {
     try fixture.store.edit(draft)
     let other = try altered(fixture.request, field: "authority", key: "recipientId",
                             value: .string("account-b"))
-    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: OfflineDraftTransport())
     #expect(throws: InboxError.wrongAccount) {
         _ = try DraftSession(request: other, store: fixture.store, sync: sync)
     }

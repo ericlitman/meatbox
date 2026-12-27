@@ -60,12 +60,11 @@ struct CloudAlertPolicyTests {
         #expect(try settles([asked], at: Date.distantFuture))
     }
 
-    @Test func keyChangesOnlyWithAPublication() throws {
+    @Test func keyChangesWithAPublication() throws {
         let request = try mixedRequests()[1]
         let republished = try request.updating(
             .open, updatedAt: Timestamp("2026-06-11T00:00:00Z")
         )
-        #expect(CloudAlertPolicy.key(for: request) == CloudAlertPolicy.key(for: request))
         #expect(CloudAlertPolicy.key(for: request) != CloudAlertPolicy.key(for: republished))
     }
 
