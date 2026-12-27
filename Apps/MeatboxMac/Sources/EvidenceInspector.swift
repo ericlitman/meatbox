@@ -1,10 +1,5 @@
-import AVFoundation
 import MeatboxCore
 import SwiftUI
-
-@MainActor final class EvidencePlayers {
-    var byKey: [String: AVPlayer] = [:]
-}
 
 extension EnvironmentValues {
     @Entry var evidencePlayers: EvidencePlayers?
@@ -31,6 +26,14 @@ final class EvidenceInspectorChrome {
 }
 
 extension View {
+    func evidencePlayback(_ players: EvidencePlayers) -> some View {
+        environment(\.evidencePlayers, players).onDisappear {
+            if !players.inspecting {
+                players.pause()
+            }
+        }
+    }
+
     func evidenceInspector(
         isPresented: Binding<Bool>, item: Attachment? = nil, blind: Bool = false,
         title: String = "", @ViewBuilder content: @escaping () -> some View
@@ -69,17 +72,24 @@ private struct EvidencePresentation<Inspector: View>: ViewModifier {
     let title: String
     let inspector: () -> Inspector
     @Environment(\.evidenceSelection) private var selection
+    @Environment(\.evidencePlayers) private var players
 
     #if os(iOS)
         private var coversScreen: Bool {
             guard let item else { return true }
-            return (selection?.items ?? [item]).contains {
-                $0.isHTML || $0.mediaType.hasPrefix("image/")
-            }
+            return (selection?.items ?? [item]).contains(where: \.isVisual)
         }
     #endif
 
     func body(content: Content) -> some View {
+        presentation(content).onChange(of: isPresented) {
+            if isPresented {
+                players?.inspecting = true
+            }
+        }
+    }
+
+    @ViewBuilder private func presentation(_ content: Content) -> some View {
         let view = EvidenceInspector(item: item, blind: blind, title: title, content: inspector)
             .environment(\.isEnabled, true)
         #if os(macOS)
@@ -94,6 +104,18 @@ private struct EvidencePresentation<Inspector: View>: ViewModifier {
     }
 }
 
+enum InspectorHeader { case stacked, overlaid, hidden }
+
+struct InspectorHeaderKey: PreferenceKey {
+    static let defaultValue = InspectorHeader.stacked
+
+    static func reduce(value: inout InspectorHeader, nextValue: () -> InspectorHeader) {
+        if value == .stacked {
+            value = nextValue()
+        }
+    }
+}
+
 private struct EvidenceInspector<Content: View>: View {
     let item: Attachment?
     let blind: Bool
@@ -102,8 +124,10 @@ private struct EvidenceInspector<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
     @Environment(\.evidenceSelection) private var selection
+    @Environment(\.evidencePlayers) private var players
     @State private var chosen: Int?
     @State private var chrome = EvidenceInspectorChrome()
+    @State private var placement = InspectorHeader.stacked
 
     private var current: Attachment? {
         guard let selection, let chosen, selection.items.indices.contains(chosen) else {
@@ -119,34 +143,10 @@ private struct EvidenceInspector<Content: View>: View {
             let spacing: CGFloat = 0
         #endif
         VStack(spacing: spacing) {
-            HStack {
-                if let back = chrome.back {
-                    Button(back.label, systemImage: "chevron.left", action: back.action)
-                        .buttonStyle(ReaderButton(link: true)).fixedSize()
-                        .keyboardShortcut(.cancelAction)
-                    Text(verbatim: back.title).font(Appearance.section).lineLimit(1)
-                    Spacer()
-                } else if let current {
-                    EvidenceHeading(item: current, blind: blind)
-                        .environment(\.evidenceSelection, localSelection)
-                } else {
-                    Text(verbatim: title).font(Appearance.section).lineLimit(1)
-                    Spacer()
-                }
-                if chrome.showsZoom {
-                    ZoomControls(zoom: chrome.zoom).fixedSize()
-                }
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(chrome.back == nil ? .cancelAction : nil)
-                    .buttonStyle(ReaderButton(link: true))
-                #if os(iOS)
-                    .fixedSize()
-                #endif
+            if placement == .stacked {
+                header
+                ReaderDivider()
             }
-            #if os(iOS)
-            .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-            #endif
-            ReaderDivider()
             Group {
                 if let selection, let current, current.id != item?.id {
                     selection.render(current).id(current.contentKey)
@@ -158,15 +158,25 @@ private struct EvidenceInspector<Content: View>: View {
             .environment(\.inspectorChrome, chrome)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(iOS)
-                .padding(current?.isHTML == true ? 0 : Appearance.inset)
+                .padding(current?.isHTML == true || placement != .stacked ? 0 : Appearance.inset)
             #endif
+        }
+        .onPreferenceChange(InspectorHeaderKey.self) { [$placement] in
+            $placement.wrappedValue = $0
         }
         #if os(macOS)
         .padding(Appearance.inset)
+        #else
+        .overlay(alignment: .top) {
+            if placement != .stacked {
+                header.videoBar(placement)
+            }
+        }
         #endif
         .foregroundStyle(palette.text)
         .background(palette.well)
         .onDisappear {
+            players?.inspecting = false
             if let chosen {
                 selection?.index.wrappedValue = chosen
             }
@@ -179,10 +189,44 @@ private struct EvidenceInspector<Content: View>: View {
         #endif
     }
 
+    private var header: some View {
+        HStack {
+            if let back = chrome.back {
+                Button(back.label, systemImage: "chevron.left", action: back.action)
+                    .buttonStyle(ReaderButton(link: true)).fixedSize()
+                    .keyboardShortcut(.cancelAction)
+                Text(verbatim: back.title).font(Appearance.section).lineLimit(1)
+                Spacer()
+            } else if let current {
+                EvidenceHeading(item: current, blind: blind)
+                    .environment(\.evidenceSelection, localSelection)
+                #if os(iOS)
+                    .buttonStyle(ReaderButton(row: true))
+                #endif
+            } else {
+                Text(verbatim: title).font(Appearance.section).lineLimit(1)
+                Spacer()
+            }
+            if chrome.showsZoom {
+                ZoomControls(zoom: chrome.zoom).fixedSize()
+            }
+            Button("Done") { dismiss() }
+                .keyboardShortcut(chrome.back == nil ? .cancelAction : nil)
+                .buttonStyle(ReaderButton(link: true))
+            #if os(iOS)
+                .fixedSize()
+            #endif
+        }
+        #if os(iOS)
+        .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+        #endif
+    }
+
     private var localSelection: EvidenceSelection? {
         guard let selection else { return nil }
         let index = Binding(get: { chosen ?? selection.index.wrappedValue }, set: { next in
             guard next != chosen ?? selection.index.wrappedValue else { return }
+            players?.pause()
             chosen = next
             chrome.reset()
         })
@@ -272,5 +316,65 @@ struct InspectableImage: View {
         #else
             return nil
         #endif
+    }
+}
+
+struct ExpandedPlayback: View {
+    let controller: MediaPlayerController
+    let label: String
+    var peaks: [UInt8]?
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var hidden = false
+    @State private var scrubbing = false
+    @State private var activity = 0
+    #if os(iOS)
+        @Environment(\.verticalSizeClass) private var height
+        private var overlaid: Bool {
+            height == .compact
+        }
+    #else
+        private let overlaid = false
+    #endif
+
+    private var placement: InspectorHeader {
+        !overlaid ? .stacked : hidden && !voiceOver ? .hidden : .overlaid
+    }
+
+    private var waiting: Bool {
+        placement == .overlaid && controller.state.isPlaying && !scrubbing && !voiceOver
+    }
+
+    var body: some View {
+        let layout = overlaid ? AnyLayout(ZStackLayout(alignment: .bottom))
+            : AnyLayout(VStackLayout(spacing: 12))
+        layout {
+            VideoPicture(controller: controller, label: label)
+            if overlaid {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { hidden.toggle() }
+                    .accessibilityHidden(true)
+            }
+            PlaybackControls(controller: controller, label: label, peaks: peaks) { editing in
+                scrubbing = editing
+                hidden = false
+                activity += 1
+            }
+            #if os(iOS)
+            .padding(.horizontal, overlaid ? Appearance.inset : 0)
+            .padding(.vertical, overlaid ? 8 : 0)
+            .videoBar(placement)
+            #endif
+        }
+        .task(id: waiting ? activity : nil) {
+            guard waiting, await (try? Task.sleep(for: .seconds(3))) != nil else { return }
+            hidden = true
+        }
+        .onChange(of: controller.state.isPlaying) { hidden = false }
+        .onChange(of: overlaid) {
+            hidden = false
+            scrubbing = false
+        }
+        .preference(key: InspectorHeaderKey.self, value: placement)
     }
 }

@@ -189,7 +189,7 @@ struct MacRequestReaderView: View {
             .padding(.vertical, 16)
             .readerTypography(scheme)
             .readerContent()
-            .environment(\.evidencePlayers, players)
+            .evidencePlayback(players)
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(

@@ -121,7 +121,7 @@ struct IOSRequestReaderView: View {
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
                 .readerTypography(scheme)
                 .readerContent()
-                .environment(\.evidencePlayers, players)
+                .evidencePlayback(players)
             }
             .modifier(ReaderScroll(
                 viewport: lifetime != nil && request.reviewsVisually ? draft.position : nil,

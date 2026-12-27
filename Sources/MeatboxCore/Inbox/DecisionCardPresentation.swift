@@ -108,10 +108,7 @@ public struct DecisionCardPresentation: Sendable {
         switch request.interaction {
         case .rank, .rate: true
         default:
-            composition == .htmlBrief || evidence.supplementary.contains { item in
-                let type = BlindMetadataSanitizer.mimeType(item.mediaType)
-                return item.isHTML || type.hasPrefix("image/") || type.hasPrefix("video/")
-            }
+            composition == .htmlBrief || evidence.supplementary.contains(where: \.isVisual)
         }
     }
 

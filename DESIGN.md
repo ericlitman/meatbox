@@ -110,6 +110,15 @@ Zoom in has no upper limit. A receipt keeps the inline zoom of the open card. Th
 the card’s state. Pins and marks still need an editable card. Blinded cards keep their neutral names.
 Inbox rows, pair tabs and QR codes keep their own click.
 
+Every video on every card has Expand, whatever the kind of card and its state, on Mac and iPhone. A
+video shows at its own shape, uncropped: inline within the preview height, and as large as the
+inspector allows when open. Both views share one playback, so position, play or pause, speed and sound
+carry over both ways. Switching files or leaving the card pauses it. Rating and ranking clips keep
+10-second skip and speed in both views. A tap on a paused inline clip places a note. The large view
+places none. On iPhone in landscape an open video fills the safe area at its own shape, with the header
+and controls over it. A tap hides or shows both. They hide during playback and stay with VoiceOver on.
+Video has no zoom. Blinded cards show only neutral names. Audio has no Expand.
+
 A redrawn After joins the same card. With two or more versions the switch reads Before | After 1 |
 After 2 and scrolls sideways when it does not fit. The card opens on the newest After. Switching keeps
 zoom, position and image height. Sent marks stay read-only on the version they were made on. Each
@@ -140,9 +149,9 @@ light surfaces—for example, `html { background: #181a1f; color: #f5f7fa; }`.
 On iOS, render HTML briefs directly, even when the publisher prefers desktop review. Keep the
 200–240 pt inline preview still while the card scrolls. Fade the bottom or trailing edge only
 when content extends past that edge. A tap on an image opens it alone. A tap elsewhere or Expand
-opens the whole brief in a full-screen inspector with two-way scrolling and pinch zoom. Images open
-full screen too. Keep the same inspector when switching files in a set that includes HTML or an
-image. Other sets open in a padded large sheet.
+opens the whole brief in a full-screen inspector with two-way scrolling and pinch zoom. Images and
+videos open full screen too. Keep the same inspector when switching files in a set that includes
+HTML, an image or a video. Other sets open in a padded large sheet.
 
 Only Mac uses `minimumWidthPt` to size the attached card and inspector sheet. The sheet is as tall
 as the visible screen less 48 pt. Done and Escape return to the same draft.

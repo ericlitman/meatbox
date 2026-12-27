@@ -238,6 +238,11 @@ public extension Attachment {
         BlindMetadataSanitizer.mimeType(mediaType) == "text/html"
     }
 
+    var isVisual: Bool {
+        let type = BlindMetadataSanitizer.mimeType(mediaType)
+        return isHTML || type.hasPrefix("image/") || type.hasPrefix("video/")
+    }
+
     var detailFilename: String? {
         guard isHTML else { return nil }
         return [label, accessibleDescription].compactMap(\.self).first {

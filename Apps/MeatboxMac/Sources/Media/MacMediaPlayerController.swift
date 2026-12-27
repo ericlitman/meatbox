@@ -9,12 +9,23 @@ struct Playback {
     let lease: PlaybackLease
 }
 
+extension AVAsset {
+    func displayAspectRatio() async -> CGFloat {
+        guard let track = try? await loadTracks(withMediaType: .video).first,
+              let (size, transform) = try? await track.load(.naturalSize, .preferredTransform)
+        else { return VideoGeometry.fallbackAspectRatio }
+        return VideoGeometry.aspectRatio(naturalSize: size, preferredTransform: transform)
+    }
+}
+
 @Observable @MainActor
 class MediaPlayerController {
     let player = AVPlayer()
     var state = MediaPlaybackState()
     var title = ""
     var failure = false
+    private(set) var aspectRatio = VideoGeometry.fallbackAspectRatio
+    private var showsNowPlaying = false
     private var clock: Any?
     private var lease: PlaybackLease?
     private var observers: [NSObjectProtocol] = []
@@ -28,13 +39,15 @@ class MediaPlayerController {
     }
 
     static func playback(
-        _ sample: Sample,
+        _ media: PresentMedia,
+        mediaType: String,
+        blind: Bool,
         store: AttachmentStore,
         refresh: Bool
     ) async throws -> Playback {
-        let mime = BlindMetadataSanitizer.mimeType(sample.mediaType)
-        guard sample.blind else {
-            let lease = try await store.lease(for: sample.media)
+        let mime = BlindMetadataSanitizer.mimeType(mediaType)
+        guard blind else {
+            let lease = try await store.lease(for: media)
             return Playback(asset: AVURLAsset(url: lease.url,
                                               options: [AVURLAssetOverrideMIMETypeKey: mime]),
                             lease: lease)
@@ -43,7 +56,7 @@ class MediaPlayerController {
         let make: @Sendable (URL, URL) async throws -> Void = {
             try await BlindPlaybackSanitizer.sanitize(source: $0, mimeType: mime, to: $1)
         }
-        let lease = try await store.playable(sample.media, variant: "blind",
+        let lease = try await store.playable(media, variant: "blind",
                                              pathExtension: video ? "mov" : "caf",
                                              refresh: refresh, make: make)
         let type = video ? "video/quicktime" : "audio/x-caf"
@@ -60,8 +73,10 @@ class MediaPlayerController {
     ) async throws {
         stop()
         let duration = try await playback.asset.load(.duration)
+        let aspectRatio = await playback.asset.displayAspectRatio()
         try Task.checkCancellation()
         lease = playback.lease
+        self.aspectRatio = aspectRatio
         self.state = state
         self.state.pause()
         self.title = blind ? "Blind review" : title
@@ -89,8 +104,8 @@ class MediaPlayerController {
             }
         let events = [AVPlayerItem.didPlayToEndTimeNotification,
                       AVPlayerItem.failedToPlayToEndTimeNotification]
+        let center = NotificationCenter.default
         for event in events {
-            let center = NotificationCenter.default
             let token = center
                 .addObserver(forName: event, object: item, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
@@ -100,6 +115,15 @@ class MediaPlayerController {
                 }
             observers.append(token)
         }
+        let rateChange = AVPlayer.rateDidChangeNotification
+        let stopped = center
+            .addObserver(forName: rateChange, object: player, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.state.isPlaying, self.player.rate == 0 else { return }
+                    self.pause()
+                }
+            }
+        observers.append(stopped)
     }
 
     private func tick() {
@@ -132,30 +156,37 @@ class MediaPlayerController {
         }
         state.play()
         player.play()
+        showsNowPlaying = true
         publish()
     }
 
     func pause() {
-        player.pause()
         state.pause()
+        player.pause()
         state.seek(to: instant)
-        if player.currentItem != nil {
+        if showsNowPlaying {
             publish()
         }
     }
 
-    func stop() {
+    func rest() {
         pause()
+        guard showsNowPlaying else { return }
+        showsNowPlaying = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        #if os(iOS)
+            session.stop()
+        #endif
+    }
+
+    func stop() {
+        rest()
         if let clock {
             player.removeTimeObserver(clock)
         }
         clock = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
-        #if os(iOS)
-            session.stop()
-        #endif
         player.replaceCurrentItem(with: nil)
         lease = nil
     }
@@ -175,7 +206,7 @@ class MediaPlayerController {
         state.seek(to: milliseconds)
         let target = CMTime(value: state.playheadMs, timescale: 1000)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-        if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
+        if showsNowPlaying {
             publish()
         }
     }
@@ -193,6 +224,32 @@ class MediaPlayerController {
     }
 }
 
+@MainActor final class EvidencePlayers {
+    var byKey: [String: MediaPlayerController] = [:]
+    #if os(macOS)
+        var system: [String: AVPlayer] = [:]
+    #endif
+    var inspecting = false
+
+    func pause() {
+        byKey.values.forEach { $0.rest() }
+        #if os(macOS)
+            system.values.forEach { $0.pause() }
+        #endif
+    }
+
+    deinit {
+        if !byKey.isEmpty {
+            Task { @MainActor [byKey] in byKey.values.forEach { $0.stop() } }
+        }
+        #if os(macOS)
+            if !system.isEmpty {
+                Task { @MainActor [system] in system.values.forEach { $0.pause() } }
+            }
+        #endif
+    }
+}
+
 extension AVPlayerLayer {
     func normalized(_ point: CGPoint) -> NormalizedPoint? {
         let rect = videoRect
@@ -202,12 +259,109 @@ extension AVPlayerLayer {
     }
 }
 
+struct VideoPicture: View {
+    let controller: MediaPlayerController
+    let label: String
+    var select: ((NormalizedPoint) -> Void)?
+
+    var body: some View {
+        VideoSurface(player: controller.player, select: select)
+            .aspectRatio(controller.aspectRatio, contentMode: .fit)
+            .accessibilityLabel(label)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct PlaybackControls: View {
+    let controller: MediaPlayerController
+    let label: String
+    var peaks: [UInt8]?
+    var interact: (Bool) -> Void = { _ in }
+    @AppStorage("playbackRate") private var rate = 1.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let duration = controller.state.durationMs, duration > 0 {
+                timeline(duration: duration)
+            }
+            buttons
+        }
+    }
+
+    private var buttons: some View {
+        HStack {
+            Button("Back 10 seconds", systemImage: "gobackward.10") {
+                controller.skip(forward: false)
+                interact(false)
+            }
+            let playing = controller.state.isPlaying
+            Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
+                controller.state.isPlaying ? controller.pause() : controller.play()
+            }
+            Button("Forward 10 seconds", systemImage: "goforward.10") {
+                controller.skip(forward: true)
+                interact(false)
+            }
+            speed
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(ReaderButton())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+
+    private var speed: some View {
+        let current = controller.state.selectedRate
+        let picker = Picker(
+            "Speed",
+            selection: Binding(get: { current }, set: {
+                controller.rate($0)
+                rate = Double(controller.state.selectedRate)
+                interact(false)
+            })
+        ) {
+            ForEach(MediaPlaybackState.rates, id: \.self) { rate in
+                Text("\(rate.formatted())×").tag(rate)
+            }
+        }
+        #if os(macOS)
+            return picker.pickerStyle(.menu)
+        #else
+            return SpeedMenu(controller: controller, current: current, picker: picker).equatable()
+        #endif
+    }
+
+    @ViewBuilder private func timeline(duration: Int64) -> some View {
+        if let peaks, !peaks.isEmpty {
+            Canvas { context, size in
+                let width = size.width / CGFloat(peaks.count)
+                for (index, value) in peaks.enumerated() {
+                    let height = CGFloat(value) / 255 * size.height
+                    let rect = CGRect(x: CGFloat(index) * width, y: (size.height - height) / 2,
+                                      width: width, height: height)
+                    context.fill(Path(rect), with: .color(.meatbox))
+                }
+            }
+            .frame(height: 44)
+            .accessibilityHidden(true)
+        }
+        Slider(value: Binding(get: { Double(controller.state.playheadMs) }, set: {
+            controller.scrub(Int64($0))
+        }), in: 0 ... Double(duration)) { Text("Seek") } onEditingChanged: { interact($0) }
+        HStack {
+            Text(playbackTime(UInt64(clamping: controller.state.playheadMs)))
+            Spacer()
+            Text(playbackTime(UInt64(clamping: duration)))
+        }.font(Appearance.metadata).monospacedDigit()
+    }
+}
+
 #if os(macOS)
     typealias MacMediaPlayerController = MediaPlayerController
 
     struct VideoSurface: NSViewRepresentable {
         let player: AVPlayer
-        let select: (NormalizedPoint) -> Void
+        var select: ((NormalizedPoint) -> Void)?
 
         final class Surface: NSView {
             let video = AVPlayerLayer()
