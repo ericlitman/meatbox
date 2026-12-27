@@ -916,8 +916,8 @@ pub(super) fn offer_wake_change(db: &App, result: &mut Value) {
     if let Some(change) = refused {
         result["setup"] = json!({"schedule_task":change});
         result["nextAction"] = json!(
-            "Call schedule_task once with setup.schedule_task unchanged. \
-             It updates the message that wakes this thread."
+            "Call the T3 schedule_task tool once with only the fields in setup.schedule_task. \
+             It changes the text of this thread's existing Meatbox task and creates no new task."
         );
     }
 }
