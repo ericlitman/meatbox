@@ -1,8 +1,6 @@
 import AppKit
 import MeatboxCore
 
-// swiftlint:disable file_length
-
 final class NotchPanel: NSPanel {
     private static let decorationIdentifier = "com.meatbox.notch-decoration"
     let body = NotchBodyView()
@@ -19,9 +17,7 @@ final class NotchPanel: NSPanel {
     private var inside = false
     var hover: (() -> Void)?
     var didSettle: (() -> Void)?
-    var visiting = false {
-        didSet { updatePointer() }
-    }
+    var visiting = false
 
     override var canBecomeKey: Bool {
         visiting
@@ -169,11 +165,8 @@ final class NotchPanel: NSPanel {
             mark.isHidden = layout.hideCollapsed || target.content == 1
             if layout.hidden {
                 orderOut(nil)
-            } else {
-                if target.content == 0, layout.geometry.bridge == nil {
-                    hideDecoration()
-                }
-                updatePointer()
+            } else if target.content == 0, layout.geometry.bridge == nil {
+                hideDecoration()
             }
         }
         completion?()
@@ -329,13 +322,6 @@ extension NotchPanel {
     @discardableResult
     func updatePointer(at point: CGPoint = NSEvent.mouseLocation) -> Bool {
         let over = bodyContainsScreenPoint(point)
-        let settledCollapsedPointerOutside = motion == nil && isVisible && !mark.isHidden &&
-            envelope?.mode == .collapsed && frame == envelope?.frame && !frame.contains(point)
-        let ignore = !visiting && !settledCollapsedPointerOutside && !over &&
-            NSEvent.pressedMouseButtons == 0
-        if ignoresMouseEvents != ignore {
-            ignoresMouseEvents = ignore
-        }
         guard inside != over else { return over }
         inside = over
         Task { [weak self] in

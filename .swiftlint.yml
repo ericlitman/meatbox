@@ -6,3 +6,9 @@ excluded:
   - .build
   - DerivedData
   - target
+custom_rules:
+  automatic_click_through:
+    name: Automatic click-through
+    regex: 'ignoresMouseEvents\s*=(?!=|\s*true\b)'
+    message: A window that ever sets this to anything but true takes clicks on its transparent parts.
+    severity: error
