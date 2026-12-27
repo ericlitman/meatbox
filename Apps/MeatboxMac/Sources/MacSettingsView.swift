@@ -161,6 +161,7 @@ struct MacSettingsView: View {
                         Spacer()
                         Button("Remove from This Mac…", role: .destructive) { revoking = current }
                             .foregroundStyle(.red)
+                            .tint(.red)
                             .buttonStyle(.bordered)
                     }
                 }
@@ -289,6 +290,7 @@ struct MacSettingsView: View {
                     Task { await workspace.updateT3(.uninstall) }
                 }
                 .foregroundStyle(.red)
+                .tint(.red)
                 .buttonStyle(.bordered)
                 .disabled(workspace.setup.busy)
             }
