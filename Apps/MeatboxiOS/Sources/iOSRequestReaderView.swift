@@ -136,7 +136,11 @@ struct IOSRequestReaderView: View {
                 }
             }
             .onReceive(notifications.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if noteFocused, !keyboardOpened {
+                if noteFocused, keyboardOpened {
+                    UIApplication.shared.sendAction(
+                        #selector(UITextView.revealCaret), to: nil, from: nil, for: nil
+                    )
+                } else if noteFocused {
                     proxy.scrollTo("replyText", anchor: .bottom)
                 }
                 keyboardOpened = true
@@ -386,7 +390,7 @@ private final class ReaderLifetime {
 }
 
 private extension UITextView {
-    func revealCaret() {
+    @objc func revealCaret() {
         let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
         guard let caret = selectedTextRange?.end,
               let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first else { return }
