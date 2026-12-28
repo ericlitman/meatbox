@@ -35,13 +35,18 @@ another build.
 
 `answer-card` opens the card, answers it and reads the receipt. `send-left`, `send-middle` and
 `send-right` run on iPhone only. Each types a note and taps Send once at that position while the
-keyboard is open. To drive another flow, add it to these files instead of writing a new driver:
+keyboard is open. `long-note`, `long-note-middle` and `long-note-pictures` also run on iPhone only.
+Each types eight lines, checks that every new line is above Send, and taps Send once with the
+keyboard open. `long-note-middle` also adds a line in the middle of the note, and
+`long-note-pictures` uses a card with a Before and an After picture. To drive another flow, add it
+to these files instead of writing a new driver:
 
 - iPhone: one test method in `Apps/MeatboxiOSUITests/Flows.swift`, with the flow name and the method
   in `FLOWS` in `scripts/ui-check.py`.
 - Mac: one function in `scripts/ui-check-mac.py`, listed in its `FLOWS`, with the flow name in
   `MAC_FLOWS` in `scripts/ui-check.py`.
-- Both: if the flow changes the server, add its check to `READBACKS` in `scripts/ui-check.py`.
+- Both: if the flow changes the server, add its expected answer to `EXPECTED_ANSWERS` in
+  `scripts/ui-check.py`.
 
 For a change that these flows do not reach, use one of these:
 
