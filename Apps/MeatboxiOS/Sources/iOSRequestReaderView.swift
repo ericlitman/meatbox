@@ -18,6 +18,7 @@ struct IOSRequestReaderView: View {
     @State var asking = false
     @State private var lifetime: ReaderLifetime?
     @State private var keyboard = false
+    @State private var keyboardOpened = false
     @State private var noteFocused = false
     @State var sending = false
     @State var buildDisposition: Disposition?
@@ -135,8 +136,14 @@ struct IOSRequestReaderView: View {
                 }
             }
             .onReceive(notifications.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if noteFocused {
+                if noteFocused, !keyboardOpened {
                     proxy.scrollTo("replyText", anchor: .bottom)
+                }
+                keyboardOpened = true
+            }
+            .onReceive(notifications.publisher(for: UITextView.textDidChangeNotification)) { edit in
+                if noteFocused, let note = edit.object as? UITextView, note.isFirstResponder {
+                    DispatchQueue.main.async { note.revealCaret() }
                 }
             }
         }
@@ -177,6 +184,7 @@ struct IOSRequestReaderView: View {
         }
         .onReceive(notifications.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboard = false
+            keyboardOpened = false
         }
         .task(id: request.revision.expiresAt) {
             guard let expiry = request.revision.expiresAt else { return }
@@ -373,5 +381,17 @@ private final class ReaderLifetime {
 
     deinit {
         Task { @MainActor [draft] in draft.close() }
+    }
+}
+
+private extension UITextView {
+    func revealCaret() {
+        let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
+        guard let caret = selectedTextRange?.end,
+              let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first else { return }
+        // UIKit posts the change before SwiftUI resizes the field.
+        window?.layoutIfNeeded()
+        let line = caretRect(for: caret).insetBy(dx: 0, dy: -12)
+        card.scrollRectToVisible(convert(line, to: card), animated: false)
     }
 }
