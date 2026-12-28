@@ -143,6 +143,7 @@ struct IOSRequestReaderView: View {
             }
             .onReceive(notifications.publisher(for: UITextView.textDidChangeNotification)) { edit in
                 if noteFocused, let note = edit.object as? UITextView, note.isFirstResponder {
+                    // UIKit posts the change before SwiftUI resizes the field.
                     DispatchQueue.main.async { note.revealCaret() }
                 }
             }
@@ -389,8 +390,6 @@ private extension UITextView {
         let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
         guard let caret = selectedTextRange?.end,
               let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first else { return }
-        // UIKit posts the change before SwiftUI resizes the field.
-        window?.layoutIfNeeded()
         let line = caretRect(for: caret).insetBy(dx: 0, dy: -12)
         card.scrollRectToVisible(convert(line, to: card), animated: false)
     }
