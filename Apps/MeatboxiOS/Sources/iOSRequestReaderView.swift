@@ -145,9 +145,8 @@ struct IOSRequestReaderView: View {
                 keyboardOpened = true
             }
             .onReceive(notifications.publisher(for: UITextView.textDidChangeNotification)) { edit in
-                if noteFocused, let note = edit.object as? UITextView, note.isFirstResponder {
-                    note.revealCaret()
-                }
+                guard noteFocused else { return }
+                (edit.object as? UITextView)?.revealCaret()
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -393,8 +392,9 @@ private extension UITextView {
         DispatchQueue.main.async { [self] in
             let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
             let card = ancestors.lazy.compactMap { $0 as? UIScrollView }.first
-            let caret = convert(caretRect(for: selectedTextRange?.end ?? endOfDocument), to: card)
-            card?.scrollRectToVisible(caret.insetBy(dx: 0, dy: -12), animated: false)
+            let caret = caretRect(for: selectedTextRange?.end ?? endOfDocument)
+            let shown = convert(contentSize.height < bounds.height ? bounds : caret, to: card)
+            card?.scrollRectToVisible(shown.insetBy(dx: 0, dy: -12), animated: false)
         }
     }
 }
