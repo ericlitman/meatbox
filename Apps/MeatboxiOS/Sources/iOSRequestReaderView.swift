@@ -147,8 +147,7 @@ struct IOSRequestReaderView: View {
             }
             .onReceive(notifications.publisher(for: UITextView.textDidChangeNotification)) { edit in
                 if noteFocused, let note = edit.object as? UITextView, note.isFirstResponder {
-                    // UIKit posts the change before SwiftUI resizes the field.
-                    DispatchQueue.main.async { note.revealCaret() }
+                    note.revealCaret()
                 }
             }
         }
@@ -391,10 +390,14 @@ private final class ReaderLifetime {
 
 private extension UITextView {
     @objc func revealCaret() {
-        let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
-        guard let caret = selectedTextRange?.end,
-              let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first else { return }
-        let line = caretRect(for: caret).insetBy(dx: 0, dy: -12)
-        card.scrollRectToVisible(convert(line, to: card), animated: false)
+        // UIKit posts text and keyboard changes before SwiftUI updates the layout.
+        DispatchQueue.main.async { [self] in
+            let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
+            guard let caret = selectedTextRange?.end,
+                  let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first
+            else { return }
+            let line = caretRect(for: caret).insetBy(dx: 0, dy: -12)
+            card.scrollRectToVisible(convert(line, to: card), animated: false)
+        }
     }
 }
