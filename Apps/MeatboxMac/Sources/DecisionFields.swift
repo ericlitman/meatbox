@@ -88,14 +88,6 @@ struct UnifiedNoteField: View {
         #if os(iOS)
         .id("replyText")
         .preference(key: NoteFocus.self, value: focused)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                if focused {
-                    Spacer()
-                    Button("Done") { focused = false }
-                }
-            }
-        }
         #endif
     }
 

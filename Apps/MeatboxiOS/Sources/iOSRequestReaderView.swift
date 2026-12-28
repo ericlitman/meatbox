@@ -146,7 +146,20 @@ struct IOSRequestReaderView: View {
                 footer
             }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { menu } }
+        .toolbar {
+            if keyboard {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil, from: nil, for: nil
+                        )
+                    }
+                    .tint(.primary)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) { menu }
+        }
         .refreshable {
             try? await store.refresh()
             reload()
