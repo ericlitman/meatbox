@@ -33,13 +33,15 @@ the app, and exits 0 only when the flow and its server readback, if it has one, 
 prints the folder that holds the screenshots. Pass `--server <meatbox>` to use the server from
 another build.
 
-`answer-card` opens the card, answers it and reads the receipt. To drive another flow, add it to
-these files instead of writing a new driver:
+`answer-card` opens the card, answers it and reads the receipt. `send-left`, `send-middle` and
+`send-right` run on iPhone only. Each types a note and taps Send once at that position while the
+keyboard is open. To drive another flow, add it to these files instead of writing a new driver:
 
-- iPhone: one test method in `Apps/MeatboxiOSUITests/Flows.swift`.
-- Mac: one function in `scripts/ui-check-mac.py`, listed in its `FLOWS`.
-- Both: the flow name and its test method in `FLOWS` in `scripts/ui-check.py`. If the
-  flow changes the server, add its check to `READBACKS` there.
+- iPhone: one test method in `Apps/MeatboxiOSUITests/Flows.swift`, with the flow name and the method
+  in `FLOWS` in `scripts/ui-check.py`.
+- Mac: one function in `scripts/ui-check-mac.py`, listed in its `FLOWS`, with the flow name in
+  `MAC_FLOWS` in `scripts/ui-check.py`.
+- Both: if the flow changes the server, add its check to `READBACKS` in `scripts/ui-check.py`.
 
 For a change that these flows do not reach, use one of these:
 

@@ -25,3 +25,8 @@ custom_rules:
     regex: 'axis:\s*\.vertical\)(?!\s*\.returnAddsLine\(\))'
     message: Return ends editing in a multi-line field unless returnAddsLine() directly follows it.
     severity: error
+  keyboard_toolbar:
+    name: Keyboard toolbar
+    regex: 'placement:\s*\.keyboard\b'
+    message: A keyboard toolbar covers the bottom footer on iPhone and takes its taps.
+    severity: error
