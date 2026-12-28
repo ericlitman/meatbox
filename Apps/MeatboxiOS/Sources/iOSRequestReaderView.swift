@@ -137,9 +137,8 @@ struct IOSRequestReaderView: View {
             }
             .onReceive(notifications.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                 if noteFocused, keyboardOpened {
-                    UIApplication.shared.sendAction(
-                        #selector(UITextView.revealCaret), to: nil, from: nil, for: nil
-                    )
+                    let reveal = #selector(UITextView.revealCaret)
+                    UIApplication.shared.sendAction(reveal, to: nil, from: nil, for: nil)
                 } else if noteFocused {
                     proxy.scrollTo("replyText", anchor: .bottom)
                 }
@@ -393,11 +392,9 @@ private extension UITextView {
         // UIKit posts text and keyboard changes before SwiftUI updates the layout.
         DispatchQueue.main.async { [self] in
             let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
-            guard let caret = selectedTextRange?.end,
-                  let card = ancestors.lazy.compactMap({ $0 as? UIScrollView }).first
-            else { return }
-            let line = caretRect(for: caret).insetBy(dx: 0, dy: -12)
-            card.scrollRectToVisible(convert(line, to: card), animated: false)
+            let card = ancestors.lazy.compactMap { $0 as? UIScrollView }.first
+            let caret = convert(caretRect(for: selectedTextRange?.end ?? endOfDocument), to: card)
+            card?.scrollRectToVisible(caret.insetBy(dx: 0, dy: -12), animated: false)
         }
     }
 }
