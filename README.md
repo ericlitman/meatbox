@@ -7,7 +7,7 @@ Congratulations. Your job is now answering your agents.
 When five coding agents run across terminals, threads, and remote hosts, every one of them eventually stalls on a human call. Which layout ships. Whether a script can spend $40. Why a header looks off. Whether build 25 actually passes on a real phone. Meatbox pulls those questions out of buried chat tabs into one native inbox in your Mac's notch and on your iPhone, then delivers your answer straight back to the thread that asked.
 
 - [Download for Mac (v0.2.1)](https://github.com/ericlitman/meatbox/releases/latest/download/Meatbox.dmg) or run `brew install --cask ericlitman/tap/meatbox`
-- [Join the iPhone beta on TestFlight](https://testflight.apple.com/join/sPZmghw7)
+- [Download for iPhone and iPad from the App Store](https://apps.apple.com/app/meatbox-answer-your-agents/id6849857469)
 - [Visit meatbox.app](https://meatbox.app)
 
 ## What you do in Meatbox
@@ -136,8 +136,9 @@ and CLI fallback.
 
 ### Pair an iPhone
 
-Install the beta from [TestFlight](https://testflight.apple.com/join/sPZmghw7). To build it for your
-own Apple team, read [Signing and packaging](docs/signing-and-packaging.md).
+Install Meatbox from the
+[App Store](https://apps.apple.com/app/meatbox-answer-your-agents/id6849857469). To build it for
+your own Apple team, read [Signing and packaging](docs/signing-and-packaging.md).
 
 Your iPhone needs an HTTPS address it can reach. With Tailscale connected on both devices, open
 **Settings**, then **Advanced**, then **Local Service** on your Mac. Choose **Set up Tailscale
