@@ -21,7 +21,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / ".cache/meatbox-ui-check"
 CARD = REPO / "skills/meatbox/references/examples/create/advisory_choice.json"
-FLOWS = {"answer-card": "testAnswerCard"}
+FLOWS = {
+    "answer-card": "testAnswerCard",
+    "send-left": "testSendLeft",
+    "send-middle": "testSendMiddle",
+    "send-right": "testSendRight",
+}
+MAC_FLOWS = ["answer-card"]
 MAC_BUNDLE_ID = "com.meatbox.uicheck.mac"
 UNSIGNED = [
     "CODE_SIGNING_ALLOWED=NO",
@@ -151,16 +157,30 @@ class SeededServer:
         offer = self.cli("pair", "create", *device, "--ttl-seconds", "10800", **self.owner)
         self.pairing_uri = offer["pairingUri"]
 
-    def answered_daily(self):
+    def answer(self):
         found = self.cli("get", self.request_id)
         state = found["request"]["revision"]["state"]
-        answer = ((found["outcome"] or {}).get("submission") or {}).get("answer") or {}
+        return state, ((found["outcome"] or {}).get("submission") or {}).get("answer") or {}
+
+    def answered_daily(self):
+        state, answer = self.answer()
         choice = answer.get("selectedChoiceId")
         print(f"Server readback: state={state} choice={choice}")
         return state == "answered" and choice == "daily"
 
+    def answered_daily_with_note(self):
+        state, answer = self.answer()
+        choice, note = answer.get("selectedChoiceId"), answer.get("note")
+        print(f"Server readback: state={state} choice={choice} note={note}")
+        return (state, choice, note) == ("answered", "daily", "synthetic note")
 
-READBACKS = {"answer-card": SeededServer.answered_daily}
+
+READBACKS = {
+    "answer-card": SeededServer.answered_daily,
+    "send-left": SeededServer.answered_daily_with_note,
+    "send-middle": SeededServer.answered_daily_with_note,
+    "send-right": SeededServer.answered_daily_with_note,
+}
 
 
 def server_agrees(server, flow):
@@ -496,7 +516,7 @@ def main():
     command.add_argument("--ref", default="HEAD")
     for name in ("simulator", "mac", "device-farm"):
         command = commands.add_parser(name, help=f"run a flow ({name})")
-        command.add_argument("flow", choices=FLOWS)
+        command.add_argument("flow", choices=MAC_FLOWS if name == "mac" else FLOWS)
         command.add_argument("--app", type=Path, required=True, help="folder that build printed")
         command.add_argument("--server", type=Path, help="meatbox binary from another version")
         if name == "simulator":
