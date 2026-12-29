@@ -140,11 +140,32 @@ def forget_preferences():
 
 
 @contextlib.contextmanager
+def private_keychain(home):
+    environment = ui_check["isolated_environment"](home) | {"CFFIXED_USER_HOME": str(home)}
+    for folder in ("Keychains", "Preferences"):
+        (home / "Library" / folder).mkdir(parents=True)
+    keychain = home / "Library/Keychains/login.keychain-db"
+
+    def security(*arguments):
+        command = [GUI_SESSION, "/usr/bin/security", *arguments, keychain]
+        ui_check["run"](*command, env=environment, stdin=subprocess.DEVNULL)
+
+    security("create-keychain", "-p", "")
+    try:
+        security("default-keychain", "-s")
+        security("set-keychain-settings")
+        yield
+    finally:
+        security("delete-keychain")
+
+
+@contextlib.contextmanager
 def paired_app(bundle, results, t3_home=None, **server_options):
     forget_preferences()
     try:
         with (
             tempfile.TemporaryDirectory(prefix="meatbox-ui-check-home-") as home,
+            private_keychain(Path(home)) if t3_home else contextlib.nullcontext(),
             ui_check["seeded_server"](ROOT / "meatbox", **server_options) as server,
         ):
             app = App(bundle, Path(home), results, t3_home)
@@ -186,6 +207,7 @@ RESTRICTED = "Needs Full access in T3 Code"
 EXPIRED = "Link expired in T3 Code"
 NEEDS_HTTPS = "Needs an HTTPS server address"
 INCOMPLETE = "Publisher setup incomplete"
+CONFLICT = "Existing “meatbox” entry in T3 Code"
 
 
 def check(condition, problem):
@@ -269,12 +291,25 @@ def show_hosts(app, name):
     app.screenshot(name)
 
 
-def connect_t3(app):
+def narrow_settings(app):
+    frame = next(app.settings_nodes())["frame"]
+    edge, middle = frame["x"] + frame["width"] - 1, frame["y"] + frame["height"] / 2
+    narrower = edge - frame["width"] + 360
+    app.act({"Drag": {"fromX": edge, "fromY": middle, "toX": narrower, "toY": middle}})
+    app.act({"Wait": {"ms": 500}})
+    width = next(app.settings_nodes())["frame"]["width"]
+    check(width == 360, f"Settings is {width} points wide")
+
+
+def connect_t3(app, t3):
     app.command(",")
     app.press("Connect…")
     app.press("Use a code from T3 Code")
-    app.wait_for("Edit projects", "AXButton")
+    ui_check["wait_until"](
+        lambda: t3.count("POST /oauth/token"), 60, "The browser never approved access"
+    )
     return_to_app(app)
+    app.wait_for("Edit projects", "AXButton")
 
 
 @contextlib.contextmanager
@@ -299,7 +334,7 @@ def loopback_stage(bundle, results, t3):
     t3.link("travel", HOSTS["travel"], status="expired")
     t3.link("office", HOSTS["office"], status="unreachable")
     with paired_app(bundle, results, t3.home) as (app, _):
-        connect_t3(app)
+        connect_t3(app, t3)
         app.wait_for(RESTRICTED)
         app.screenshot("completion")
         open_settings(app)
@@ -407,16 +442,33 @@ def burst(app, t3):
     check(syncs <= 2 and launched == 0, "The burst cost more than the held sync plus one")
 
 
+@contextlib.contextmanager
+def tailnet(port):
+    status = json.loads(ui_check["output"]("tailscale", "status", "--json"))
+    host = status["Self"]["DNSName"].rstrip(".")
+    command = ["tailscale", "serve", f"--https={port}", f"http://127.0.0.1:{port}"]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL)
+    try:
+        yield f"https://{host}:{port}"
+    finally:
+        process.terminate()
+        process.wait()
+
+
+def https_address(port, folder):
+    return ui_check["tunnel"](port, folder) if shutil.which("cloudflared") else tailnet(port)
+
+
 def https_stage(bundle, results, t3):
     t3.link("studio", HOSTS["studio"], access="approval-required")
     port = ui_check["free_port"]()
     with (
         tempfile.TemporaryDirectory(prefix="meatbox-ui-check-hosts-") as name,
-        ui_check["tunnel"](port, Path(name)) as public_url,
+        https_address(port, Path(name)) as public_url,
         paired_app(bundle, results, t3.home, port=port, public_url=public_url) as (app, _),
     ):
         folder = Path(name)
-        connect_t3(app)
+        connect_t3(app, t3)
         open_settings(app)
         wait_for_row(app, "studio", RESTRICTED, ["Open T3 Code"])
         leave(app)
@@ -430,12 +482,16 @@ def https_stage(bundle, results, t3):
             t3.link(host, HOSTS[host])
             app.press("Sync hosts")
             enroll(app, t3, host, folder)
-        show_hosts(app, "https-hosts")
         burst(app, t3)
+        t3.entries["build"] = {"url": "https://other.example/mcp", "enabled": True}
+        app.press("Sync hosts")
+        wait_for_row(app, "build", CONFLICT)
+        show_hosts(app, "conflict-520")
+        narrow_settings(app)
+        show_hosts(app, "conflict-360")
 
 
 def linked_hosts(bundle, results):
-    required("cloudflared")
     for stage in (loopback_stage, https_stage):
         name = stage.__name__.replace("_", "-")
         print(f"Stage: {name}", flush=True)
