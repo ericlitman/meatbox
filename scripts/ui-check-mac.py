@@ -355,10 +355,11 @@ def loopback_stage(bundle, results, t3):
         return_to_app(app)
         wait_for_row(app, "studio", NEEDS_HTTPS)
 
-        with held_sync(app, t3):
+        with held_sync(app, t3) as before:
             t3.link("travel", HOSTS["travel"])
             leave(app)
             return_to_app(app)
+        wait_for_sync(app, t3, before + 1)
         wait_for_row(app, "travel", NEEDS_HTTPS)
         settle(app)
 
@@ -439,7 +440,7 @@ def burst(app, t3):
     syncs = t3.count("t3_environment_links") - before
     launched = t3.count("t3_thread_launch") - launches
     print(f"Burst: {syncs} syncs, {launched} launches, Settings opened in {slowest:.1f}s")
-    check(syncs <= 2 and launched == 0, "The burst cost more than the held sync plus one")
+    check(syncs == 2 and launched == 0, "The burst did not cost the held sync plus one")
 
 
 @contextlib.contextmanager

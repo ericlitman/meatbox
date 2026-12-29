@@ -16,7 +16,7 @@ final class MacT3Integration {
     private(set) var state = State.disconnected
     private(set) var pending: [String] = []
     private var task: Task<Void, Never>?
-    private var refreshRequested = false
+    private var refreshWaiting = false
     var operating: Bool {
         task != nil
     }
@@ -98,6 +98,7 @@ final class MacT3Integration {
         stopPublisherObservers()
         stopHostUpdates()
         task?.cancel()
+        refreshWaiting = false
         server = nil
     }
 
@@ -105,22 +106,26 @@ final class MacT3Integration {
         if action == .uninstall {
             stopPublisherObservers()
             stopHostUpdates()
-        }
-        let prior = task
-        guard prior == nil || action == .uninstall else {
-            refreshRequested = true
+            task?.cancel()
+        } else if refreshWaiting {
             return
         }
-        prior?.cancel()
+        refreshWaiting = action == .refresh
+        let prior = task
         let task = Task {
-            await prior?.value
-            repeat {
-                refreshRequested = false
-                await execute(action, owner: owner, root: root)
-                if action == .refresh, !Task.isCancelled {
-                    await checkServer(owner: owner)
-                }
-            } while action == .refresh && refreshRequested && !Task.isCancelled
+            await withTaskCancellationHandler {
+                await prior?.value
+            } onCancel: {
+                prior?.cancel()
+            }
+            if action == .refresh {
+                guard !Task.isCancelled else { return }
+                refreshWaiting = false
+            }
+            await execute(action, owner: owner, root: root)
+            if action == .refresh, !Task.isCancelled {
+                await checkServer(owner: owner)
+            }
         }
         self.task = task
         await task.value
