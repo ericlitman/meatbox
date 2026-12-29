@@ -393,7 +393,7 @@ private extension UITextView {
             let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
             let card = ancestors.lazy.compactMap { $0 as? UIScrollView }.first
             let caret = caretRect(for: selectedTextRange?.end ?? endOfDocument)
-            let shown = convert(contentSize.height < bounds.height ? bounds : caret, to: card)
+            let shown = convert(bounds.height < caret.height * 4 ? bounds : caret, to: card)
             card?.scrollRectToVisible(shown.insetBy(dx: 0, dy: -12), animated: false)
         }
     }
