@@ -385,16 +385,3 @@ private final class ReaderLifetime {
         Task { @MainActor [draft] in draft.close() }
     }
 }
-
-private extension UITextView {
-    @objc func revealCaret() {
-        // UIKit posts text and keyboard changes before SwiftUI updates the layout.
-        DispatchQueue.main.async { [self] in
-            let ancestors = sequence(first: self as UIView, next: \.superview).dropFirst()
-            let card = ancestors.lazy.compactMap { $0 as? UIScrollView }.first
-            let caret = caretRect(for: selectedTextRange?.end ?? endOfDocument)
-            let shown = convert(bounds.height < caret.height * 4 ? bounds : caret, to: card)
-            card?.scrollRectToVisible(shown.insetBy(dx: 0, dy: -12), animated: false)
-        }
-    }
-}
