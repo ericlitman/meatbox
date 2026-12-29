@@ -16,6 +16,7 @@ final class MacT3Integration {
     private(set) var state = State.disconnected
     private(set) var pending: [String] = []
     private var task: Task<Void, Never>?
+    private var refreshRequested = false
     var operating: Bool {
         task != nil
     }
@@ -49,7 +50,6 @@ final class MacT3Integration {
     var hostUpdateScope = UUID()
     var failedHostUpdates: [String: HostUpdateFailure] = [:]
     var localUpdateBlocked = false
-    var manualCommands: [String: String] = [:]
     var outcomes: [String: InstallationOutcome] = [:]
     var projectRule = T3Selection.all(excluding: [])
     var hostNames: [String: String] = [:]
@@ -57,10 +57,9 @@ final class MacT3Integration {
 
     func health(serverHost: String, serverCommand: String?) -> T3Health {
         T3Health(names: hostNames, outcomes: outcomes, publishers: publisherStatus,
-                 commands: manualCommands, cleanup: state == .pending ? pending : [],
-                 rule: projectRule, serverHost: serverHost, serverStatus: server,
-                 serverCommand: serverCommand, updates: failedHostUpdates,
-                 localUpdateBlocked: localUpdateBlocked)
+                 cleanup: state == .pending ? pending : [], rule: projectRule,
+                 serverHost: serverHost, serverStatus: server, serverCommand: serverCommand,
+                 updates: failedHostUpdates, localUpdateBlocked: localUpdateBlocked)
     }
 
     func destination(
@@ -108,14 +107,20 @@ final class MacT3Integration {
             stopHostUpdates()
         }
         let prior = task
-        guard prior == nil || action == .uninstall else { return }
+        guard prior == nil || action == .uninstall else {
+            refreshRequested = true
+            return
+        }
         prior?.cancel()
         let task = Task {
             await prior?.value
-            await execute(action, owner: owner, root: root)
-            if action == .refresh, !Task.isCancelled {
-                await checkServer(owner: owner)
-            }
+            repeat {
+                refreshRequested = false
+                await execute(action, owner: owner, root: root)
+                if action == .refresh, !Task.isCancelled {
+                    await checkServer(owner: owner)
+                }
+            } while action == .refresh && refreshRequested && !Task.isCancelled
         }
         self.task = task
         await task.value
@@ -206,6 +211,17 @@ final class MacT3Integration {
 }
 
 extension MacT3Integration {
+    func openLinkedEnvironments() async {
+        do {
+            let server = try await T3Discovery.discover()
+            guard T3Server.loopback(server.endpoint),
+                  try NSWorkspace.shared.open(server.linkedEnvironments)
+            else { throw T3Error.unreachable }
+        } catch {
+            state = .unavailable
+        }
+    }
+
     func authorize(copyCode: Bool) async throws {
         let server = try await T3Discovery.discover()
         try Task.checkCancellation()
@@ -320,7 +336,7 @@ extension MacWorkspace {
         guard NSApp.isActive, coordinator?.locked == false else { return }
         approval.start(
             transport,
-            enrollment: enrollment,
+            resolveAccount: { [enrollment] in try await enrollment.export($0).account },
             present: { [weak self] in
                 self?.coordinator?.settings()
             },
@@ -329,6 +345,9 @@ extension MacWorkspace {
                 return t3Integration.pairingHost(
                     environment, available: available, owner: transport, root: root
                 )
+            },
+            approved: { [weak self] in
+                Task { await self?.updateT3(.refresh) }
             }
         )
     }

@@ -4,10 +4,26 @@
     import Testing
 
     struct LinkedHostPeer {
+        struct Link: ExpressibleByStringLiteral {
+            let id: String
+            let status: String
+            let access: String?
+
+            init(stringLiteral id: String) {
+                self.init(id: id)
+            }
+
+            init(id: String, status: String = "reachable", access: String? = "full-access") {
+                self.id = id
+                self.status = status
+                self.access = access
+            }
+        }
+
         var launches: [JSONValue] = []
         var entries: [String: JSONValue] = [:]
         var projects: [String: [JSONValue]] = [:]
-        var links = ["linked", "empty", "probe"]
+        var links: [Link] = ["linked", "empty", "probe"]
         var installations: [String] = []
         var failed = false
         var states: [PublisherState] = []
@@ -39,8 +55,8 @@
                 return .object(["environmentId": .string(host)])
             case "t3_environment_links":
                 return .object(["links": .array(links.map {
-                    .object(["environmentId": .string($0), "status": .string("reachable"),
-                             "access": .string("full-access")])
+                    .object(["environmentId": .string($0.id), "status": .string($0.status),
+                             "access": $0.access.map { .string($0) } ?? .null])
                 })])
             case "orchestrator_capabilities":
                 if host == "probe" {

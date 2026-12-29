@@ -193,7 +193,7 @@ struct MacSettingsView: View {
         }
         .task { await workspace.checkLocalHealth() }
         .task(id: workspace.current?.id) {
-            await workspace.t3Integration.checkServer(owner: workspace.transport)
+            await workspace.updateT3(.refresh)
         }
         .onChange(of: workspace.current?.id) {
             owner.clearCode()
@@ -238,61 +238,6 @@ struct MacSettingsView: View {
                 Button("Check for Updates…") {
                     updater.checkForUpdates { workspace.coordinator?.panel.surface.save() ?? true }
                 }.disabled(!updater.canInvokeCheck)
-            }
-        }
-    }
-
-    @ViewBuilder private var t3Controls: some View {
-        let integration = workspace.t3Integration
-        let connected = integration.state == .connected
-        let managed = UserDefaults.standard.string(forKey: "managedAccount")
-        let health = integration.health(
-            serverHost: workspace.current?.endpoint.serverHost ?? "server",
-            serverCommand: managed == workspace.current?.id.stringValue
-                ? nil : "\(LinkedHostSetup.binary) setup t3"
-        )
-        Text(connected ? health.summary : integration.state.rawValue)
-        if integration.operating {
-            Button("Cancel") { integration.cancel() }
-        } else {
-            HStack {
-                Spacer()
-                Button(connected ? "Edit projects" : "Connect…") {
-                    owner.setup(connected ? .editProjects : .connect)
-                }
-                .buttonStyle(.bordered)
-                .disabled(workspace.setup.busy)
-            }
-        }
-        ForEach(health.attention) { host in
-            LabeledContent(host.name, value: host.problem)
-            HStack {
-                Button("Retry") {
-                    integration.failedHostUpdates.removeAll()
-                    Task {
-                        await workspace.refreshLocalCLI()
-                        await workspace.updateT3(.refresh)
-                    }
-                }
-                if let command = host.command {
-                    Button("Copy setup command") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(command, forType: .string)
-                    }
-                }
-            }
-            .disabled(integration.operating || workspace.setup.busy)
-        }
-        if !integration.operating {
-            HStack {
-                Spacer()
-                Button("Uninstall", role: .destructive) {
-                    Task { await workspace.updateT3(.uninstall) }
-                }
-                .foregroundStyle(.red)
-                .tint(.red)
-                .buttonStyle(.bordered)
-                .disabled(workspace.setup.busy)
             }
         }
     }

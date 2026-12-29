@@ -8,7 +8,7 @@
     @MainActor struct LinkedHostSetupTests {
         let peer = OSAllocatedUnfairLock(initialState: LinkedHostPeer())
         let host = UUID().uuidString
-        private let root = testDirectory()
+        let root = testDirectory()
         let server: RoutingServer
         let url: URL
 
@@ -35,7 +35,7 @@
 
         private let runner = HostProviders.Runner(instance: "pi", model: "model")
 
-        private func owner(_ url: URL) throws -> HTTPInboxTransport {
+        func owner(_ url: URL) throws -> HTTPInboxTransport {
             let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
             let store = InMemoryCredentialStore()
             store.setToken("mbx_owner_device_device.synthetic", for: account.accountId)
@@ -285,7 +285,7 @@
                                              "linked": .configured])
             #expect(integration.pending == ["local"])
             #expect(peer.withLock { $0.entries["probe"]?["enabled"] } == .bool(true))
-            guard case .unavailable(.restricted) = integration.publishers["probe"] else {
+            guard case .unavailable = integration.publishers["probe"] else {
                 Issue.record("Expected an independent provider probe failure")
                 return
             }

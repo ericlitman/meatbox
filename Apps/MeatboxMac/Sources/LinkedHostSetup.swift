@@ -5,6 +5,7 @@ extension MacT3Integration {
     func rollout(
         _ integration: T3Integration, client: T3MCPClient, owner: HTTPInboxTransport
     ) async throws {
+        let enrolled = publisherStatus.filter { $0.value == .enrolled }
         stopPublisherObservers()
         hostNames = integration.names
         outcomes = integration.outcomes
@@ -19,16 +20,14 @@ extension MacT3Integration {
                     key: account.key, environment: host, grant: grant
                 )
             }
-            let runner: HostProviders.Runner
-            let scope: PublisherScope
-            switch publisher {
-            case let .unavailable(reason):
-                publisherStatus[host] = .unavailable(reason)
-                manualCommands[host] = command(nil)
+            let incomplete = PublisherStatus.incomplete(command: command(nil))
+            guard case let .ready(runner, scope) = publisher else {
+                publisherStatus[host] = incomplete
                 continue
-            case let .ready(selected, projects):
-                runner = selected
-                scope = projects
+            }
+            try Task.checkCancellation()
+            if enrolled[host] == nil {
+                publisherStatus[host] = .running
             }
             let purpose = LinkedHostSetup.publisherPurpose(for: account, migrationSeq: migrationSeq)
             let setup = LinkedHostSetup(host: host, purpose: purpose, client: client)
@@ -38,13 +37,12 @@ extension MacT3Integration {
                 )
                 publisherStatus[host] = status
                 if status == .running {
-                    observePublisher(host, purpose: purpose, command: command(nil), owner: owner,
+                    observePublisher(host, purpose: purpose, incomplete: incomplete, owner: owner,
                                      account: account)
                 }
             } catch {
                 try Task.checkCancellation()
-                publisherStatus[host] = .unavailable(.failed)
-                manualCommands[host] = command(nil)
+                publisherStatus[host] = incomplete
             }
         }
     }
@@ -101,13 +99,12 @@ extension MacT3Integration {
         }
         publisherObservers.removeAll()
         publisherStatus.removeAll()
-        manualCommands.removeAll()
         hostNames.removeAll()
         outcomes.removeAll()
     }
 
     private func observePublisher(
-        _ host: String, purpose: String, command: String, owner: HTTPInboxTransport,
+        _ host: String, purpose: String, incomplete: PublisherStatus, owner: HTTPInboxTransport,
         account: ServerAccount
     ) {
         publisherObservers[host] = Task {
@@ -120,8 +117,7 @@ extension MacT3Integration {
                 publisherStatus[host] = .enrolled
             } catch {
                 guard !Task.isCancelled else { return }
-                publisherStatus[host] = .incomplete
-                manualCommands[host] = command
+                publisherStatus[host] = incomplete
             }
             publisherObservers[host] = nil
             if publisherStatus[host] == .enrolled {

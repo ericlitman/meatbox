@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
+import contextlib
 import json
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ui_check = runpy.run_path(str(ROOT / "scripts/ui-check.py"))
+fake_t3 = runpy.run_path(str(ROOT / "scripts/fake-t3.py"))
 BUNDLE_ID = ui_check["MAC_BUNDLE_ID"]
 QUESTION = "Which interval should the availability report use?"
 
@@ -22,11 +26,12 @@ DRIVER = required("bombadil-macos")
 
 
 class App:
-    def __init__(self, bundle, home, results):
+    def __init__(self, bundle, home, results, t3_home=None):
         self.bundle, self.results, self.image, self.state = bundle, results, None, None
-        no_t3 = home / "no-t3"
-        no_t3.mkdir()
-        environment = {"HOME": home, "CFFIXED_USER_HOME": home, "T3CODE_HOME": no_t3}
+        if t3_home is None:
+            t3_home = home / "no-t3"
+            t3_home.mkdir()
+        environment = {"HOME": home, "CFFIXED_USER_HOME": home, "T3CODE_HOME": t3_home}
         command = [GUI_SESSION, DRIVER, "--arg", "-localServiceStopped"]
         command += ["--arg", "YES"]
         for name, value in environment.items():
@@ -104,6 +109,17 @@ class App:
         if self.image:
             (self.results / f"{name}.jpg").write_bytes(self.image)
 
+    def command(self, key):
+        self.act({"Key": {"key": key, "modifiers": ["command"]}})
+
+    def settings_nodes(self):
+        windows = self.state.get("windows") or []
+        waiting = [each for each in windows if each.get("title") == "Settings"]
+        while waiting:
+            node = waiting.pop(0)
+            yield node
+            waiting = (node.get("children") or []) + waiting
+
     def quit(self):
         self.driver.communicate(b'{"type": "terminate"}\n')
 
@@ -119,24 +135,317 @@ def pair(app, server, home):
         sys.exit("The app did not use the temporary home")
 
 
-def answer_card(app):
-    app.press(QUESTION)
-    app.press("Daily")
-    app.screenshot("card")
-    app.press("Send")
-    app.wait_until_closed()
-    app.open()
-    app.press(QUESTION)
-    app.wait_for("Your answer")
-    app.wait_for("Daily")
-    app.screenshot("receipt")
-
-
-FLOWS = {"answer-card": answer_card}
-
-
 def forget_preferences():
     subprocess.run(["defaults", "delete", BUNDLE_ID], stderr=subprocess.DEVNULL)
+
+
+@contextlib.contextmanager
+def paired_app(bundle, results, t3_home=None, **server_options):
+    forget_preferences()
+    try:
+        with (
+            tempfile.TemporaryDirectory(prefix="meatbox-ui-check-home-") as home,
+            ui_check["seeded_server"](ROOT / "meatbox", **server_options) as server,
+        ):
+            app = App(bundle, Path(home), results, t3_home)
+            try:
+                pair(app, server, Path(home))
+                yield app, server
+            except BaseException:
+                app.record_failure()
+                raise
+            finally:
+                app.quit()
+    finally:
+        forget_preferences()
+
+
+def answer_card(bundle, results):
+    with paired_app(bundle, results) as (app, server):
+        app.press(QUESTION)
+        app.press("Daily")
+        app.screenshot("card")
+        app.press("Send")
+        app.wait_until_closed()
+        app.open()
+        app.press(QUESTION)
+        app.wait_for("Your answer")
+        app.wait_for("Daily")
+        app.screenshot("receipt")
+        return ui_check["server_agrees"](server, "answer-card")
+
+
+HOSTS = {
+    "studio": "Studio",
+    "travel": "Travel Mac",
+    "office": "Office Mac",
+    "home": "Home Server",
+    "build": "Build Mac",
+}
+RESTRICTED = "Needs Full access in T3 Code"
+EXPIRED = "Link expired in T3 Code"
+NEEDS_HTTPS = "Needs an HTTPS server address"
+INCOMPLETE = "Publisher setup incomplete"
+
+
+def check(condition, problem):
+    if not condition:
+        sys.exit(problem)
+
+
+def label(node):
+    named = node.get("title") or node.get("description")
+    if node["role"] == "AXButton":
+        return named or ""
+    return f"{named or ''} {node.get('value') or ''}"
+
+
+def host_row(app, host):
+    nodes = [(node["role"], label(node)) for node in app.settings_nodes()]
+    starts = [index for index, (_, text) in enumerate(nodes) if HOSTS[host] in text]
+    if not starts:
+        return None
+    ends = ["Uninstall", "Advanced", *(name for key, name in HOSTS.items() if key != host)]
+    row = []
+    for role, text in nodes[starts[0] :]:
+        if any(end in text for end in ends):
+            break
+        row.append((role, text))
+    texts = " ".join(text for role, text in row if role != "AXButton")
+    return texts, [text for role, text in row if role == "AXButton"]
+
+
+def wait_for_row(app, host, status, buttons=()):
+    def shown():
+        app.act({"Wait": {"ms": 250}})
+        row = host_row(app, host)
+        return row and status in row[0] and row[1] == list(buttons)
+
+    ui_check["wait_until"](shown, 60, f"{HOSTS[host]} never showed {status} with {buttons}")
+    print(f"{HOSTS[host]}: {status} {list(buttons)}", flush=True)
+
+
+def wait_until_ready(app, host):
+    def cleared():
+        app.act({"Wait": {"ms": 250}})
+        return app.find("Sync hosts", "AXButton") and not host_row(app, host)
+
+    ui_check["wait_until"](cleared, 90, f"{HOSTS[host]} never finished")
+    print(f"{HOSTS[host]}: set up and unlisted", flush=True)
+
+
+def wait_for_sync(app, t3, after):
+    def synced():
+        app.act({"Wait": {"ms": 250}})
+        return t3.count("t3_environment_links") > after
+
+    ui_check["wait_until"](synced, 60, "No sync started")
+
+
+def open_settings(app):
+    app.command(",")
+    app.wait_for("Uninstall", "AXButton")
+
+
+def leave(app):
+    subprocess.run(["open", "-a", "Finder"], check=True)
+    app.act({"Wait": {"ms": 500}})
+
+
+def return_to_app(app):
+    app.act({"Activate": {}})
+
+
+def show_hosts(app, name):
+    def visible():
+        uninstall = app.find("Uninstall", "AXButton")
+        if uninstall and uninstall.get("onScreen"):
+            return True
+        area = next(node for node in app.settings_nodes() if node["role"] == "AXScrollArea")
+        app.act({"Scroll": {"path": area["path"], "deltaY": -200}})
+        return False
+
+    ui_check["wait_until"](visible, 30, "The T3 Code section never scrolled into view")
+    app.screenshot(name)
+
+
+def connect_t3(app):
+    app.command(",")
+    app.press("Connect…")
+    app.press("Use a code from T3 Code")
+    app.wait_for("Edit projects", "AXButton")
+    return_to_app(app)
+
+
+@contextlib.contextmanager
+def held_sync(app, t3):
+    before = t3.count("t3_environment_links")
+    t3.links_open.clear()
+    try:
+        app.press("Sync hosts")
+        wait_for_sync(app, t3, before)
+        yield before
+    finally:
+        t3.links_open.set()
+
+
+def settle(app):
+    app.wait_for("Sync hosts", "AXButton")
+    app.act({"Wait": {"ms": 3000}})
+
+
+def loopback_stage(bundle, results, t3):
+    t3.link("studio", HOSTS["studio"], access="approval-required")
+    t3.link("travel", HOSTS["travel"], status="expired")
+    t3.link("office", HOSTS["office"], status="unreachable")
+    with paired_app(bundle, results, t3.home) as (app, _):
+        connect_t3(app)
+        app.wait_for(RESTRICTED)
+        app.screenshot("completion")
+        open_settings(app)
+        wait_for_row(app, "studio", RESTRICTED, ["Open T3 Code"])
+        wait_for_row(app, "travel", EXPIRED, ["Open T3 Code"])
+        wait_for_row(app, "office", "Offline")
+        app.wait_for("Edit projects", "AXButton")
+        show_hosts(app, "loopback-hosts")
+
+        app.press("Open T3 Code")
+        ui_check["wait_until"](lambda: t3.landed, 30, "The browser never opened T3 Code")
+        opened = t3.landed[0]
+        wanted = f"{t3.origin}/settings/connections#linked-environments"
+        check(opened == wanted, f"The browser opened {opened}")
+        print(f"Opened {opened}", flush=True)
+
+        t3.link("studio", HOSTS["studio"])
+        return_to_app(app)
+        wait_for_row(app, "studio", NEEDS_HTTPS)
+
+        with held_sync(app, t3):
+            t3.link("travel", HOSTS["travel"])
+            leave(app)
+            return_to_app(app)
+        wait_for_row(app, "travel", NEEDS_HTTPS)
+        settle(app)
+
+        before = t3.count("t3_environment_links")
+        app.command("w")
+        open_settings(app)
+        wait_for_sync(app, t3, before)
+        print("Reopening Settings started a sync", flush=True)
+        settle(app)
+
+        with held_sync(app, t3) as before:
+            leave(app)
+            return_to_app(app)
+            app.press("Cancel")
+        settle(app)
+        check(t3.count("t3_environment_links") == before + 1, "Cancel left a queued sync")
+        print("Cancel dropped the queued sync", flush=True)
+
+
+def publisher_setup(thread, folder, granted=True):
+    command = shlex.split(thread["message"].splitlines()[-1])
+    arguments = [each for each in command[1:] if granted or not each.startswith("--grant=")]
+    return subprocess.Popen(
+        [ROOT / "meatbox", "--state-dir", folder / "state", *arguments],
+        env=ui_check["isolated_environment"](folder),
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def launched_once(app, t3, host):
+    wait_for_row(app, host, "Setting up…")
+    launches = t3.launched(host)
+    check(len(launches) == 1, f"{HOSTS[host]} has {len(launches)} launched threads")
+    check(t3.entries[host]["enabled"], f"{HOSTS[host]} was not registered")
+    return launches[0]
+
+
+def enroll(app, t3, host, folder):
+    thread = launched_once(app, t3, host)
+    private = folder / host
+    private.mkdir()
+    status = publisher_setup(thread, private).wait()
+    check(status == 0, f"The setup command for {HOSTS[host]} exited {status}")
+    thread["finished"].set()
+    wait_until_ready(app, host)
+
+
+def approve(app, t3, host, folder):
+    thread = launched_once(app, t3, host)
+    thread["finished"].set()
+    wait_for_row(app, host, INCOMPLETE, ["Copy setup command"])
+    private = folder / host
+    private.mkdir()
+    setup = publisher_setup(thread, private, granted=False)
+    app.wait_for(f"Approve publisher on {HOSTS[host]}?")
+    app.screenshot("approval")
+    before = t3.count("t3_environment_links")
+    app.press("Approve")
+    wait_for_sync(app, t3, before)
+    check(setup.wait() == 0, f"The setup command for {HOSTS[host]} failed after approval")
+    wait_until_ready(app, host)
+
+
+def burst(app, t3):
+    launches = t3.count("t3_thread_launch")
+    with held_sync(app, t3) as before:
+        slowest = 0
+        for _ in range(5):
+            leave(app)
+            return_to_app(app)
+        for _ in range(5):
+            app.command("w")
+            started = time.monotonic()
+            app.command(",")
+            app.wait_for("Cancel", "AXButton")
+            slowest = max(slowest, time.monotonic() - started)
+    settle(app)
+    syncs = t3.count("t3_environment_links") - before
+    launched = t3.count("t3_thread_launch") - launches
+    print(f"Burst: {syncs} syncs, {launched} launches, Settings opened in {slowest:.1f}s")
+    check(syncs <= 2 and launched == 0, "The burst cost more than the held sync plus one")
+
+
+def https_stage(bundle, results, t3):
+    t3.link("studio", HOSTS["studio"], access="approval-required")
+    port = ui_check["free_port"]()
+    with (
+        tempfile.TemporaryDirectory(prefix="meatbox-ui-check-hosts-") as name,
+        ui_check["tunnel"](port, Path(name)) as public_url,
+        paired_app(bundle, results, t3.home, port=port, public_url=public_url) as (app, _),
+    ):
+        folder = Path(name)
+        connect_t3(app)
+        open_settings(app)
+        wait_for_row(app, "studio", RESTRICTED, ["Open T3 Code"])
+        leave(app)
+        t3.link("studio", HOSTS["studio"])
+        return_to_app(app)
+        enroll(app, t3, "studio", folder)
+        t3.link("travel", HOSTS["travel"])
+        app.press("Sync hosts")
+        approve(app, t3, "travel", folder)
+        for host in ("office", "home", "build"):
+            t3.link(host, HOSTS[host])
+            app.press("Sync hosts")
+            enroll(app, t3, host, folder)
+        show_hosts(app, "https-hosts")
+        burst(app, t3)
+
+
+def linked_hosts(bundle, results):
+    required("cloudflared")
+    for stage in (loopback_stage, https_stage):
+        name = stage.__name__.replace("_", "-")
+        print(f"Stage: {name}", flush=True)
+        with tempfile.TemporaryDirectory(prefix="meatbox-ui-check-t3-") as home:
+            with fake_t3["FakeT3"](Path(home), results / f"{name}-t3.jsonl") as t3:
+                stage(bundle, results, t3)
+    return True
+
+
+FLOWS = {"answer-card": answer_card, "linked-hosts": linked_hosts}
 
 
 def main(flow):
@@ -145,24 +454,7 @@ def main(flow):
     doctor = [ROOT / "scripts/bombadil-mac.sh", "--doctor", "--gui-wrapper", GUI_SESSION]
     subprocess.run(doctor, check=True)
     results.mkdir()
-    forget_preferences()
-    try:
-        with (
-            tempfile.TemporaryDirectory(prefix="meatbox-ui-check-home-") as home,
-            ui_check["seeded_server"](ROOT / "meatbox") as server,
-        ):
-            app = App(bundle, Path(home), results)
-            try:
-                pair(app, server, Path(home))
-                FLOWS[flow](app)
-            except BaseException:
-                app.record_failure()
-                raise
-            finally:
-                app.quit()
-            return 0 if ui_check["server_agrees"](server, flow) else 1
-    finally:
-        forget_preferences()
+    return 0 if FLOWS[flow](bundle, results) else 1
 
 
 if __name__ == "__main__":
