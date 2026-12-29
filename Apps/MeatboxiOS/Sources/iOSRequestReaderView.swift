@@ -18,6 +18,7 @@ struct IOSRequestReaderView: View {
     @State var asking = false
     @State private var lifetime: ReaderLifetime?
     @State private var keyboard = false
+    @State private var keyboardOpened = false
     @State private var noteFocused = false
     @State var sending = false
     @State var buildDisposition: Disposition?
@@ -135,9 +136,17 @@ struct IOSRequestReaderView: View {
                 }
             }
             .onReceive(notifications.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if noteFocused {
+                if noteFocused, keyboardOpened {
+                    let reveal = #selector(UITextView.revealCaret)
+                    UIApplication.shared.sendAction(reveal, to: nil, from: nil, for: nil)
+                } else if noteFocused {
                     proxy.scrollTo("replyText", anchor: .bottom)
                 }
+                keyboardOpened = true
+            }
+            .onReceive(notifications.publisher(for: UITextView.textDidChangeNotification)) { edit in
+                guard noteFocused else { return }
+                (edit.object as? UITextView)?.revealCaret()
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -177,6 +186,7 @@ struct IOSRequestReaderView: View {
         }
         .onReceive(notifications.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboard = false
+            keyboardOpened = false
         }
         .task(id: request.revision.expiresAt) {
             guard let expiry = request.revision.expiresAt else { return }

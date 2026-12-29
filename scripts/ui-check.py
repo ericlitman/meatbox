@@ -21,11 +21,36 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / ".cache/meatbox-ui-check"
 CARD = REPO / "skills/meatbox/references/examples/create/advisory_choice.json"
+CARDS = {"long-note-pictures": CARD.with_name("before_after.json")}
 FLOWS = {
     "answer-card": "testAnswerCard",
     "send-left": "testSendLeft",
     "send-middle": "testSendMiddle",
     "send-right": "testSendRight",
+    "long-note": "testLongNote",
+    "long-note-middle": "testLongNoteMiddle",
+    "long-note-pictures": "testLongNotePictures",
+}
+SHORT_NOTE = {"selectedChoiceId": "daily", "note": "synthetic note"}
+LONG_NOTE = """line one
+line two
+line three
+line four
+line five
+line six
+line seven
+line eight"""
+EXPECTED_ANSWERS = {
+    "answer-card": {"selectedChoiceId": "daily"},
+    "send-left": SHORT_NOTE,
+    "send-middle": SHORT_NOTE,
+    "send-right": SHORT_NOTE,
+    "long-note": {"selectedChoiceId": "daily", "note": LONG_NOTE},
+    "long-note-middle": {
+        "selectedChoiceId": "daily",
+        "note": LONG_NOTE.replace("line three", "line three\nline added"),
+    },
+    "long-note-pictures": {"selectedChoiceId": "accept", "note": LONG_NOTE},
 }
 MAC_FLOWS = ["answer-card"]
 MAC_BUNDLE_ID = "com.meatbox.uicheck.mac"
@@ -138,8 +163,8 @@ def healthy(url):
 
 
 class SeededServer:
-    def __init__(self, binary, folder, url, owner_token):
-        self.binary, self.folder = binary, folder
+    def __init__(self, binary, folder, url, owner_token, card):
+        self.binary, self.folder, self.card = binary, folder, card
         self.environment = isolated_environment(folder)
         self.owner = {"MEATBOX_URL": url, "MEATBOX_TOKEN": owner_token}
 
@@ -151,7 +176,7 @@ class SeededServer:
         self.cli("project", "create", "demo", **self.owner)
         publisher = self.cli("pair", "create", "--kind", "publisher", **self.owner)
         self.cli("join", publisher["pairingUri"])
-        asked = self.cli("ask", "-p", "demo", "--poll", "--file", CARD)
+        asked = self.cli("ask", "-p", "demo", "--poll", "--file", self.card)
         self.request_id = asked["requestId"]
         device = ["--kind", "owner_device", "--all-projects", "--operation", "*"]
         offer = self.cli("pair", "create", *device, "--ttl-seconds", "10800", **self.owner)
@@ -162,29 +187,15 @@ class SeededServer:
         state = found["request"]["revision"]["state"]
         return state, ((found["outcome"] or {}).get("submission") or {}).get("answer") or {}
 
-    def answered_daily(self):
+    def answered(self, expected):
         state, answer = self.answer()
-        choice = answer.get("selectedChoiceId")
-        print(f"Server readback: state={state} choice={choice}")
-        return state == "answered" and choice == "daily"
-
-    def answered_daily_with_note(self):
-        state, answer = self.answer()
-        choice, note = answer.get("selectedChoiceId"), answer.get("note")
-        print(f"Server readback: state={state} choice={choice} note={note}")
-        return (state, choice, note) == ("answered", "daily", "synthetic note")
-
-
-READBACKS = {
-    "answer-card": SeededServer.answered_daily,
-    "send-left": SeededServer.answered_daily_with_note,
-    "send-middle": SeededServer.answered_daily_with_note,
-    "send-right": SeededServer.answered_daily_with_note,
-}
+        found = {field: answer.get(field) for field in expected}
+        print(f"Server readback: state={state} answer={json.dumps(found)}")
+        return state == "answered" and found == expected
 
 
 def server_agrees(server, flow):
-    return flow not in READBACKS or READBACKS[flow](server)
+    return flow not in EXPECTED_ANSWERS or server.answered(EXPECTED_ANSWERS[flow])
 
 
 def isolated_environment(folder):
@@ -196,7 +207,7 @@ def stop_bonjour_advertisement(server):
 
 
 @contextlib.contextmanager
-def seeded_server(binary, port=None, public_url=None):
+def seeded_server(binary, port=None, public_url=None, card=CARD):
     port = port or free_port()
     local_url = f"http://127.0.0.1:{port}"
     with tempfile.TemporaryDirectory(prefix="meatbox-ui-check-server-") as name:
@@ -216,7 +227,8 @@ def seeded_server(binary, port=None, public_url=None):
             url = public_url or local_url
             wait_until(lambda: healthy(url), 180, "The server did not become reachable")
             stop_bonjour_advertisement(process)
-            server = SeededServer(binary, folder, local_url, json.loads(line)["ownerToken"])
+            owner_token = json.loads(line)["ownerToken"]
+            server = SeededServer(binary, folder, local_url, owner_token, card=card)
             server.seed()
             yield server
         finally:
@@ -239,7 +251,8 @@ def simulator(arguments):
     test += ["-destination", f"id={arguments.udid}", "-parallel-testing-enabled", "NO"]
     test += [f"-only-testing:MeatboxiOSUITests/Flows/{FLOWS[arguments.flow]}"]
     test += ["-resultBundlePath", results / "Flows.xcresult"]
-    with seeded_server(server_binary(arguments)) as server:
+    card = CARDS.get(arguments.flow, CARD)
+    with seeded_server(server_binary(arguments), card=card) as server:
         environment = os.environ | {"TEST_RUNNER_MEATBOX_PAIR_URI": server.pairing_uri}
         command = ["xcodebuild", "-quiet", "test-without-building", *map(str, test)]
         passed = subprocess.run(command, env=environment).returncode == 0
@@ -336,12 +349,12 @@ def finished(started, queue_seconds=float("inf")):
 
 
 def new_run(project, name, arguments):
-    port = free_port()
+    port, card = free_port(), CARDS.get(arguments.flow, CARD)
     with tempfile.TemporaryDirectory(prefix="meatbox-ui-check-proof-") as folder:
         packages = proof_packages(arguments.app / "Products", Path(folder))
         with (
             tunnel(port, Path(folder)) as public_url,
-            seeded_server(server_binary(arguments), port, public_url) as server,
+            seeded_server(server_binary(arguments), port, public_url, card=card) as server,
         ):
             spec = Path(folder, "spec.yml")
             spec.touch(mode=0o600)
