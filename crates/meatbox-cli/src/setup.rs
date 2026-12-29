@@ -1,5 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use meatbox_harness::T3HarnessAdapter;
 use serve_config::{Mapping, Proposal, BACKEND, RECEIPT};
 use sha2::{Digest, Sha256};
 use std::{
@@ -233,11 +234,22 @@ fn enroll(
     if !url.starts_with("https://") {
         return Err(invalid("publisher enrollment requires HTTPS"));
     }
+    check_environment(environment, T3HarnessAdapter::home_environment().as_deref())?;
     let result = enroll_at(client, url, id, key, environment, workflow, grant)?;
     if !workflow {
         install::apply(false)?;
     }
     Ok(result)
+}
+
+fn check_environment(requested: &str, local: Option<&str>) -> Result<()> {
+    match local {
+        Some(local) if local != requested => Err(invalid(format!(
+            "this command is for T3 environment {requested}, but this host is {local}; \
+             run it on the host it was copied for"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn granted(session: &Value, environment: &str, workflow: bool) -> bool {
@@ -595,6 +607,19 @@ mod tests {
             edit_profile(&state, id, |saved| saved[field] = original);
         }
         server.abort();
+    }
+
+    #[test]
+    fn publisher_environment_must_match_this_host() {
+        for (local, accepted) in [(Some("demo"), true), (None, true), (Some("other"), false)] {
+            let result = check_environment("demo", local);
+            assert_eq!(result.is_ok(), accepted, "{local:?}");
+            if let Err(error) = result {
+                let Failure(_, body) = error.downcast_ref::<Failure>().unwrap();
+                let message = body["message"].as_str().unwrap();
+                assert!(message.contains("demo") && message.contains("other"));
+            }
+        }
     }
 
     #[test]

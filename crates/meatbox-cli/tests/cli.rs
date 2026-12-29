@@ -6,6 +6,10 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -486,6 +490,7 @@ fn publisher_failure_does_not_print_grant_or_token() {
     let state = tempfile::tempdir().unwrap();
     let grant = "grant_demo.synthetic-secret";
     let output = Command::new(env!("CARGO_BIN_EXE_meatbox"))
+        .env("T3CODE_HOME", state.path())
         .arg("--state-dir")
         .arg(state.path())
         .args([
@@ -509,6 +514,63 @@ fn publisher_failure_does_not_print_grant_or_token() {
         let text = String::from_utf8(stream).unwrap();
         assert!(!text.contains(grant));
         assert!(!text.contains("mbx_"));
+    }
+}
+
+#[test]
+fn publisher_setup_rejects_another_host_before_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    for mode in [
+        &["--grant", "grant_demo.synthetic"][..],
+        &[],
+        &["--workflow"],
+    ] {
+        for home_variable in ["T3CODE_HOME", "HOME"] {
+            for local in [Some("other-host"), Some("this-host"), None] {
+                let home = tempfile::tempdir().unwrap();
+                let t3 = match home_variable {
+                    "HOME" => home.path().join(".t3"),
+                    _ => home.path().join("t3"),
+                };
+                if let Some(id) = local {
+                    std::fs::create_dir_all(t3.join("userdata")).unwrap();
+                    std::fs::write(t3.join("userdata/environment-id"), format!("{id}\n")).unwrap();
+                }
+                let mut command = Command::new(env!("CARGO_BIN_EXE_meatbox"));
+                command.env("HOME", home.path()).env_remove("T3CODE_HOME");
+                if home_variable == "T3CODE_HOME" {
+                    command.env("T3CODE_HOME", &t3);
+                }
+                let before = connections.load(Ordering::SeqCst);
+                let output = command
+                    .arg("--state-dir")
+                    .arg(home.path().join("state"))
+                    .args(["setup", "publisher", "--url", &url])
+                    .args(["--account-id", "demo", "--key", "key"])
+                    .args(["--environment-id", "this-host"])
+                    .args(mode)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success());
+                let connected = connections.load(Ordering::SeqCst) > before;
+                let refused = local == Some("other-host");
+                assert_eq!(connected, !refused, "{mode:?} {home_variable} {local:?}");
+                if refused {
+                    let text = [output.stdout, output.stderr].concat();
+                    let text = String::from_utf8(text).unwrap();
+                    assert!(text.contains("this-host") && text.contains("other-host"));
+                }
+            }
+        }
     }
 }
 

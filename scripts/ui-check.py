@@ -52,7 +52,7 @@ EXPECTED_ANSWERS = {
     },
     "long-note-pictures": {"selectedChoiceId": "accept", "note": LONG_NOTE},
 }
-MAC_FLOWS = ["answer-card"]
+MAC_FLOWS = ["answer-card", "linked-hosts"]
 MAC_BUNDLE_ID = "com.meatbox.uicheck.mac"
 UNSIGNED = [
     "CODE_SIGNING_ALLOWED=NO",

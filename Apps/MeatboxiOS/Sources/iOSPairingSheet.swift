@@ -310,7 +310,8 @@ extension IOSAppCoordinator {
         guard let enrollment, demo == nil, !openingSample,
               UIApplication.shared.applicationState == .active
         else { return }
-        approval.start(sessions?.transport, enrollment: enrollment)
+        approval.start(sessions?.transport,
+                       resolveAccount: { try await enrollment.export($0).account })
     }
 
     func browse() async {

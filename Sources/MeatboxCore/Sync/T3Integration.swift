@@ -57,7 +57,7 @@
             pending = Set(record.hosts.keys).subtracting(hosts.keys)
             outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
             publisherScopes.removeAll()
-            publishers = outcomes.mapValues { .unavailable($0) }
+            publishers.removeAll()
             let offline = names.filter { pending.contains($0.key) }
             record.labels = hosts.mapValues { $0["label"]?.string ?? "" }
                 .merging(offline) { current, _ in current }
@@ -90,10 +90,8 @@
                     try await checkRemote(host, info: info, endpoint: endpoint)
                 } catch {
                     try Task.checkCancellation()
-                    let failure = try InstallationOutcome(failure: error)
                     pending.insert(host)
-                    outcomes[host] = failure
-                    publishers[host] = .unavailable(failure)
+                    outcomes[host] = try InstallationOutcome(failure: error)
                     return
                 }
             }
@@ -115,12 +113,11 @@
                 let providers = try HostProviders(result)
                 if providers.needsPublisher {
                     publishers[host] = providers.runner
-                        .map { .ready($0, scope) } ?? .unavailable(.restricted)
+                        .map { .ready($0, scope) } ?? .unavailable
                 }
             } catch {
                 try Task.checkCancellation()
-                let failure = (try? InstallationOutcome(failure: error)) ?? .awaitingAuthorization
-                publishers[host] = .unavailable(failure)
+                publishers[host] = .unavailable
             }
         }
 

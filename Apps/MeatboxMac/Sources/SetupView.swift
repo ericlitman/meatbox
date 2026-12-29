@@ -151,7 +151,7 @@ struct SetupView<Handle: View>: View {
         switch status {
         case .configured: palette.received
         case .offline: palette.metadata
-        case .restricted, .awaitingAuthorization: palette.attention
+        case .restricted, .awaitingAuthorization, .needsHTTPS: palette.attention
         case .conflict, .failed: palette.problem
         }
     }

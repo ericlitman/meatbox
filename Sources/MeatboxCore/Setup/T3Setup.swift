@@ -29,60 +29,74 @@
     }
 
     public struct T3Health: Sendable {
+        public enum Action: Sendable, Equatable {
+            case openT3Code
+            case copyCommand(String)
+        }
+
         public struct Host: Identifiable, Sendable, Equatable {
             public let id: String
             public let name: String
-            public let problem: String
-            public let command: String?
+            public let status: String
+            public let action: Action?
         }
 
         public let summary: String
-        public let attention: [Host]
+        public let hosts: [Host]
 
         public init(
             names: [String: String], outcomes: [String: InstallationOutcome],
-            publishers: [String: PublisherStatus], commands: [String: String],
-            cleanup: [String], rule: T3Selection,
+            publishers: [String: PublisherStatus], cleanup: [String], rule: T3Selection,
             serverHost: String, serverStatus: ServerT3?, serverCommand: String?,
             updates: [String: HostUpdateFailure], localUpdateBlocked: Bool
         ) {
-            let hosts = Set(names.keys).union(outcomes.keys).union(publishers.keys).union(cleanup)
-            let count = hosts.count == 1 ? "1 host" : "\(hosts.count) hosts"
+            let known = Set(names.keys).union(outcomes.keys).union(publishers.keys).union(cleanup)
+            let count = known.count == 1 ? "1 host" : "\(known.count) hosts"
             let scope = "\(count) · \(rule.label)"
             summary = serverStatus == .connected ? "Connected · \(scope)" : scope
+            let setup = serverCommand.map(Action.copyCommand)
             let server: Host? = switch serverStatus {
             case .notConnected: Host(id: serverHost, name: serverHost,
-                                     problem: "T3 Code not connected", command: serverCommand)
+                                     status: "T3 Code not connected", action: setup)
             case .reconnect: Host(id: serverHost, name: serverHost,
-                                  problem: "Reconnect T3 Code", command: serverCommand)
+                                  status: "Reconnect T3 Code", action: setup)
             case .offline: Host(id: serverHost, name: serverHost,
-                                problem: "T3 Code offline", command: nil)
+                                status: "T3 Code offline", action: nil)
             case .connected, nil: nil
             }
             let blocked = "Update blocked by another Meatbox server"
             let local = localUpdateBlocked
-                ? Host(id: "This Mac", name: "This Mac", problem: blocked, command: nil) : nil
-            let updateProblems = updates.mapValues { $0.programInUse ? blocked : "Update failed" }
-            let rows = hosts.union(updates.keys).sorted()
-            attention = [server, local].compactMap(\.self) + rows.compactMap { host in
-                var problems: [String] = []
-                if let outcome = outcomes[host], outcome != .configured {
-                    problems.append("Registration \(outcome.rawValue.lowercased())")
+                ? Host(id: "This Mac", name: "This Mac", status: blocked, action: nil) : nil
+            let updateStatus = updates.mapValues { $0.programInUse ? blocked : "Update failed" }
+            let rows = known.union(updates.keys).sorted()
+            hosts = [server, local].compactMap(\.self) + rows.compactMap { host in
+                let outcome = outcomes[host]
+                let publisher = publishers[host]
+                let parts = [
+                    outcome == .configured ? nil : outcome?.rawValue,
+                    publisher?.label,
+                    cleanup.contains(host) ? "Cleanup pending" : nil,
+                    updateStatus[host],
+                ].compactMap(\.self)
+                guard !parts.isEmpty else { return nil }
+                let action: Action? = switch (outcome, publisher) {
+                case (.restricted, _), (.awaitingAuthorization, _): .openT3Code
+                case let (_, .incomplete(command)): .copyCommand(command)
+                default: nil
                 }
-                switch publishers[host] {
-                case let .unavailable(reason):
-                    problems.append("Publisher setup \(reason.rawValue.lowercased())")
-                case .incomplete: problems.append("Publisher setup incomplete")
-                case .enrolled, .running, nil: break
-                }
-                if cleanup.contains(host) {
-                    problems.append("Cleanup pending")
-                }
-                problems += [updateProblems[host]].compactMap(\.self)
-                guard !problems.isEmpty else { return nil }
                 let name = names[host]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return Host(id: host, name: name.isEmpty ? host : name,
-                            problem: problems.joined(separator: " · "), command: commands[host])
+                            status: parts.joined(separator: " · "), action: action)
+            }
+        }
+    }
+
+    private extension PublisherStatus {
+        var label: String? {
+            switch self {
+            case .enrolled: nil
+            case .running: "Setting up…"
+            case .incomplete: "Publisher setup incomplete"
             }
         }
     }

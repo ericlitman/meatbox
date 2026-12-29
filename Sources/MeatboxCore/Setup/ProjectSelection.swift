@@ -5,16 +5,18 @@
     public enum InstallationOutcome: String, CaseIterable, Sendable {
         case configured = "Configured"
         case offline = "Offline"
-        case restricted = "Restricted"
-        case awaitingAuthorization = "Awaiting authorization"
-        case conflict = "Blocked by an existing “meatbox” entry"
-        case failed = "Failed"
+        case restricted = "Needs Full access in T3 Code"
+        case awaitingAuthorization = "Link expired in T3 Code"
+        case needsHTTPS = "Needs an HTTPS server address"
+        case conflict = "Existing “meatbox” entry in T3 Code"
+        case failed = "Setup failed"
 
         init(failure: Error) throws {
             switch failure {
             case T3Error.reconnect: throw failure
             case T3Error.expiredLink: self = .awaitingAuthorization
-            case T3Error.restrictedLink, T3Error.remoteLoopback, T3Error.denied: self = .restricted
+            case T3Error.restrictedLink: self = .restricted
+            case T3Error.remoteLoopback: self = .needsHTTPS
             case T3Error.unreachable, is URLError: self = .offline
             case T3Error.foreignEntry: self = .conflict
             default: self = .failed

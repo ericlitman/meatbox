@@ -9,13 +9,13 @@
     public extension T3Integration {
         enum Publisher {
             case ready(HostProviders.Runner, PublisherScope)
-            case unavailable(InstallationOutcome)
+            case unavailable
         }
     }
 
     public enum PublisherStatus: Sendable, Equatable {
-        case enrolled, running, incomplete
-        case unavailable(InstallationOutcome)
+        case enrolled, running
+        case incomplete(command: String)
     }
 
     @MainActor

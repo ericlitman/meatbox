@@ -21,9 +21,15 @@ while other clients verify the signed move. QR pairing also works without iCloud
 Full-access linked hosts use HTTP MCP. Enabled, runnable Muse Code or Pi instances also get
 one CLI publisher setup per host. The Mac grants the selected projects automatically using
 a single-use grant that expires in five minutes. The installed CLI saves a private publisher
-profile and links the skill. It starts no background service. If setup fails, check the host's
-access and CLI version, then choose **Retry** in Settings → **T3 Code**. For manual setup,
-choose **Copy setup command**, run it on the intended host, then compare the code and
-approve the projects on the Mac.
+profile and links the skill. It starts no background service.
+
+To add a host, link it in T3 Code, then open Settings → **T3 Code** on the Mac. Meatbox checks the
+linked hosts when Settings opens and when you return to the app. Choose **Sync hosts** to check
+again. If a host needs Full access or its link expired, choose **Open T3 Code**, fix the link and
+return to Meatbox. The host shows **Setting up…** until its publisher is ready, then leaves the list.
+
+**Copy setup command** appears only when a registered host shows **Publisher setup incomplete**.
+Run the command on that host, then compare the code and approve the projects on the Mac. The command
+refuses to run on a host with a different T3 environment ID.
 
 See [HTTPS and enrollment](formats.md#https-and-enrollment) for the setup commands.

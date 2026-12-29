@@ -33,7 +33,8 @@ the app, and exits 0 only when the flow and its server readback, if it has one, 
 prints the folder that holds the screenshots. Pass `--server <meatbox>` to use the server from
 another build.
 
-`answer-card` opens the card, answers it and reads the receipt. `send-left`, `send-middle` and
+`linked-hosts` runs on Mac only. It connects a fake T3 Code, then checks the host rows, syncs and
+publisher setup in Settings. `answer-card` opens the card, answers it and reads the receipt. `send-left`, `send-middle` and
 `send-right` run on iPhone only. Each types a note and taps Send once at that position while the
 keyboard is open. `long-note`, `long-note-middle` and `long-note-pictures` also run on iPhone only.
 Each types eight lines, checks that every new line is above Send, and taps Send once with the

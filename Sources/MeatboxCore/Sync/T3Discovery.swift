@@ -16,6 +16,10 @@
             String(endpoint.absoluteString.dropLast("/mcp".count))
         }
 
+        public var linkedEnvironments: URL {
+            get throws { try address("/settings/connections#linked-environments") }
+        }
+
         func address(_ path: String) throws -> URL {
             guard let url = URL(string: issuer + path) else { throw T3Error.mismatch }
             return url

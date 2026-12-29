@@ -5,6 +5,12 @@ enum SetupFixtures {
     #if DEBUG
         static let enabled = CommandLine.arguments.contains("--demo-setup")
 
+        private static let outcomes: [InstallationOutcome: [String]] = [
+            .configured: ["This Mac", "Home Server"], .offline: ["Office Mac"],
+            .restricted: ["Studio"], .awaitingAuthorization: ["Travel Mac"],
+            .needsHTTPS: ["Lab Mac"], .conflict: ["Workshop"], .failed: ["Build Mac"],
+        ]
+
         @MainActor static func present(_ coordinator: MacAppCoordinator) {
             let args = CommandLine.arguments.drop { $0 != "--demo-setup" }.dropFirst()
             let session = coordinator.workspace.setup
@@ -21,9 +27,7 @@ enum SetupFixtures {
                 let office = try server("office", name: "Office Mac", ready: false)
                 session.fixtures = screen == "single" ? [local] : [home, office, local]
                 session.selection = try projects()
-                session.outcomes = [.configured: ["This Mac", "Home Server"],
-                                    .offline: ["Office Mac"], .restricted: ["Studio"],
-                                    .awaitingAuthorization: ["Travel Mac"], .failed: ["Build Mac"]]
+                session.outcomes = outcomes
                 switch screen {
                 case "picker": session.step = .projects
                 case "completion", "add-device": session.step = .complete

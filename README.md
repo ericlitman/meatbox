@@ -131,8 +131,9 @@ You can use Meatbox standalone. In setup, choose **Continue** to open the inbox 
 
 To connect T3 Code, choose **Connect T3 Code** in setup, or open **Settings**, then **T3 Code**,
 and choose **Connect…**. On the first connection, Meatbox opens T3 Code so you confirm a short code
-and grant access. Read the [Meatbox agent skill](skills/meatbox/SKILL.md) for return-route setup
-and CLI fallback.
+and grant access. To add a linked host later, link it in T3 Code with Full access and return to
+Meatbox, which sets it up; **Sync hosts** in **Settings** checks again. Read the
+[Meatbox agent skill](skills/meatbox/SKILL.md) for return-route setup and CLI fallback.
 
 ### Pair an iPhone
 
