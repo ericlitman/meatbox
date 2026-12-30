@@ -10,7 +10,7 @@ public struct InboxSummaryInput: Equatable, Sendable {
     static let instructions = """
     Rewrite the choice request as one short plain-English sentence stating what to decide and \
     naming every option verbatim. Use only words from the question and options plus ordinary \
-    linking words such as decide, choose, whether, between, or, and, for, to, and the. Do not \
+    linking words such as decide, choose, between, or, and, for, to, and the. Do not \
     add details, pick an option, include prices, or start with "You are asked to", "Summary", \
     or "Summarize". Return only the sentence.
     """

@@ -36,7 +36,7 @@ enum SummaryGrounding {
         "choice", "choices", "choose", "could", "decide", "do", "does", "for", "from", "how",
         "if", "in", "is", "of", "on", "option", "options", "or", "pick", "regarding", "review",
         "select", "should", "that", "the", "these", "this", "those", "to", "versus", "vs", "was",
-        "were", "what", "when", "where", "whether", "which", "who", "why", "will", "with", "would",
+        "were", "what", "when", "where", "which", "who", "why", "will", "with", "would",
         "'s",
     ]
 

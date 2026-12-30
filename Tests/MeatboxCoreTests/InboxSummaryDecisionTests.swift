@@ -37,8 +37,8 @@ private enum SummaryDecisionFixtures {
     static let fourLineSearch = "Decide if the record page should get the six proposed visual " +
         "changes: protocol search field, grouped sessions, toolbar export button, enlarged " +
         "chart, kept filters, or reworked design"
-    static let validSearch = "Decide whether the record page should get the six proposed visual " +
-        "changes: Approve all six; Keep the filters; Rework"
+    static let validSearch = "Choose between Approve all six, Keep the filters, and Rework for " +
+        "the six proposed visual changes to the record page"
     static let overlongLead = String(
         repeating: "This synthetic lead explains every detail of the print proof across lines. ",
         count: 6
@@ -166,12 +166,11 @@ private enum SummaryDecisionFixtures {
             .init("search valid choice sentence accepted", search, modelOutput: validSearch,
                   expectsModel: true, expectedText: validSearch),
             .init("search missing option rejected", search,
-                  modelOutput: "Decide whether to approve all six or keep the filters",
+                  modelOutput: "Decide to approve all six or keep the filters",
                   expectsModel: true,
                   expectedText: "Should the record page get the six proposed visual changes?"),
             .init("search meta-prefix rejected", search,
-                  modelOutput: "Summary: Decide whether to approve all six, keep the filters, or " +
-                      "rework",
+                  modelOutput: "Summary: Decide to approve all six, keep the filters, or rework",
                   expectsModel: true,
                   expectedText: "Should the record page get the six proposed visual changes?"),
             .init("short invented words rejected", short,
@@ -195,6 +194,11 @@ private enum SummaryDecisionFixtures {
             id: "raw-404", labels: ["approve", "reject"],
             question: "Replace the raw 404 page?", lead: overlongLead, summary: summary850
         )
+        let databaseMove = try choiceCard(
+            id: "migration", labels: ["Saturday night", "Monday night"],
+            question: "When should we move the drawing database to the new cluster?",
+            title: "Database move"
+        )
         let coverAccepted = "Decide between Coastal Light, Orchard, and Night ferry for the cover"
         return [
             .init("untitled choice includes question and accepts grounded output", untitled,
@@ -208,9 +212,13 @@ private enum SummaryDecisionFixtures {
                   modelOutput: "Which palette should we use for the cover?",
                   expectsModel: true,
                   expectedText: "Choose the colors for the first print proof."),
+            .init("when question restated as whether rejected", databaseMove,
+                  modelOutput: "Decide whether to move the drawing database to the new cluster " +
+                      "for Saturday night or Monday night.",
+                  expectsModel: true,
+                  expectedText: "When should we move the drawing database to the new cluster?"),
             .init("overlong lead and 850-char summary skipped to action", raw404,
-                  modelOutput: "Decide whether to approve or reject the replacement of the raw " +
-                      "404 page",
+                  modelOutput: "Decide to approve or reject the replacement of the raw 404 page",
                   expectsModel: true, expectedText: "Choose from 2 options",
                   contains: ["Replace the raw 404 page?", "approve", "reject"],
                   excludes: ["missing page still shows", "across lines"]),
