@@ -102,7 +102,7 @@ For an `app` publication, `remainingMs` gives the time left on the credential's 
 Without active push service the app owns the alert and there is no deadline.
 
 A push queued while connected waits 20 seconds. Later waits cannot extend that delay.
-The app syncs the card, waits up to eight seconds for the summary and thumbnail, and checks
+The app syncs the card, waits up to eight seconds for the thumbnail, and checks
 the current card and notification policy before presenting. With two seconds or less
 left, it leaves delivery to APNs. After adding the alert or determining the card is obsolete
 or suppressed, it sends `POST /v1/sync/handled` with `eventSeqs` to cancel only those pushes

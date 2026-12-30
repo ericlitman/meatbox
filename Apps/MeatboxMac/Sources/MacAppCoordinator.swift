@@ -58,7 +58,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
         workspace.shortcut.register(workspace.shortcut.letter)
         observeDisplays()
         observeAttention()
-        observeSummaries()
         followRoutes()
         panel.onNotchSettled = { [weak self] in self?.updater?.scheduleIdleCheck() }
         updater?.start()
@@ -332,6 +331,7 @@ extension MacAppCoordinator {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(checkForUpdates): updater?.canInvokeCheck ?? false
+        case #selector(talkItThrough): canTalkItThrough()
         case #selector(previousCard): canStepFromKeyboard(-1)
         case #selector(nextCard): canStepFromKeyboard(1)
         default: true
@@ -457,19 +457,6 @@ extension MacAppCoordinator {
             Task { @MainActor in self?.observeAttention() }
         }
         updateAttention()
-    }
-
-    private func observeSummaries() {
-        let scheduled = withObservationTracking {
-            workspace.store.map { store in
-                (store, workspace.summaries.inputs(in: store, unfiltered: true))
-            }
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observeSummaries() }
-        }
-        if let (store, inputs) = scheduled {
-            workspace.summaries.update(inputs, in: store)
-        }
     }
 
     func updateAttention() {

@@ -14,10 +14,10 @@ struct PlatformComparison: View {
 
     private func comparison(_ frame: VisualFrame) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            toolsRow
             if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
                 Text(summary).fixedSize(horizontal: false, vertical: true)
             }
+            toolsRow
             let size = ComparisonLayout.pairImageSize(
                 containerWidth: width, aspectRatio: review.pairAspectRatio,
                 availableHeight: nil, phone: true

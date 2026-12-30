@@ -40,6 +40,39 @@ public enum MacCardFocus: Hashable, Sendable {
     }
 }
 
+public struct MacConversationShortcut: Sendable {
+    public var hasActiveCard: Bool
+    public var hasConversationOrCanLaunch: Bool
+    public var sheetAttached: Bool
+    public var composing: Bool
+    public var webEditing: Bool
+    public var launching: Bool
+    public var isRepeat: Bool
+
+    public init(
+        hasActiveCard: Bool = false,
+        hasConversationOrCanLaunch: Bool = false,
+        sheetAttached: Bool = false,
+        composing: Bool = false,
+        webEditing: Bool = false,
+        launching: Bool = false,
+        isRepeat: Bool = false
+    ) {
+        self.hasActiveCard = hasActiveCard
+        self.hasConversationOrCanLaunch = hasConversationOrCanLaunch
+        self.sheetAttached = sheetAttached
+        self.composing = composing
+        self.webEditing = webEditing
+        self.launching = launching
+        self.isRepeat = isRepeat
+    }
+
+    public var canTrigger: Bool {
+        hasActiveCard && hasConversationOrCanLaunch && !sheetAttached
+            && !composing && !webEditing && !launching && !isRepeat
+    }
+}
+
 public extension [String] {
     func steppedChoice(from current: String?, down: Bool) -> String? {
         guard let index = firstIndex(where: { $0.sameBytes(current) }) else {

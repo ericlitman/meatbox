@@ -26,14 +26,16 @@ DRIVER = required("bombadil-macos")
 
 
 class App:
-    def __init__(self, bundle, home, results, t3_home=None):
+    def __init__(self, bundle, home, results, t3_home=None, include_main_menu=False):
         self.bundle, self.results, self.image, self.state = bundle, results, None, None
         if t3_home is None:
             t3_home = home / "no-t3"
             t3_home.mkdir()
         environment = {"HOME": home, "CFFIXED_USER_HOME": home, "T3CODE_HOME": t3_home}
-        command = [GUI_SESSION, DRIVER, "--arg", "-localServiceStopped"]
-        command += ["--arg", "YES"]
+        command = [GUI_SESSION, DRIVER]
+        if include_main_menu:
+            command += ["--include-main-menu"]
+        command += ["--arg", "-localServiceStopped", "--arg", "YES"]
         for name, value in environment.items():
             command += ["--env", f"{name}={value}"]
         self.driver = subprocess.Popen(
@@ -160,7 +162,7 @@ def private_keychain(home):
 
 
 @contextlib.contextmanager
-def paired_app(bundle, results, t3_home=None, **server_options):
+def paired_app(bundle, results, t3_home=None, include_main_menu=False, **server_options):
     forget_preferences()
     try:
         with (
@@ -168,7 +170,7 @@ def paired_app(bundle, results, t3_home=None, **server_options):
             private_keychain(Path(home)) if t3_home else contextlib.nullcontext(),
             ui_check["seeded_server"](ROOT / "meatbox", **server_options) as server,
         ):
-            app = App(bundle, Path(home), results, t3_home)
+            app = App(bundle, Path(home), results, t3_home, include_main_menu=include_main_menu)
             try:
                 pair(app, server, Path(home))
                 yield app, server
@@ -502,7 +504,153 @@ def linked_hosts(bundle, results):
     return True
 
 
-FLOWS = {"answer-card": answer_card, "linked-hosts": linked_hosts}
+def menu_bar_item(app, menu_title):
+    for bar in app.state.get("menuBar") or []:
+        if bar.get("role") == "AXMenuBarItem" and label(bar).strip() == menu_title:
+            return bar
+    return None
+
+
+def menu_item(app, menu_title, item_title):
+    bar = menu_bar_item(app, menu_title)
+    if bar is None:
+        return None
+    waiting = list(bar.get("children") or [])
+    while waiting:
+        node = waiting.pop(0)
+        if node.get("role") == "AXMenuItem" and label(node).strip() == item_title:
+            return node
+        waiting += node.get("children") or []
+    return None
+
+
+def check_menu_enabled(app, menu_title, item_title, expected):
+    bar = ui_check["wait_until"](
+        lambda: (app.act({"Wait": {"ms": 250}}), menu_bar_item(app, menu_title))[1],
+        30,
+        f"Menu bar item {menu_title} never appeared",
+    )
+    app.act({"Press": {"path": bar["path"]}})
+    try:
+        item = ui_check["wait_until"](
+            lambda: (app.act({"Wait": {"ms": 250}}), menu_item(app, menu_title, item_title))[1],
+            15,
+            f"{menu_title} -> {item_title} never appeared",
+        )
+        actual = item.get("enabled")
+        check(
+            actual is expected,
+            f"{menu_title} -> {item_title} enabled={actual!r}, expected {expected!r}",
+        )
+    finally:
+        if menu_item(app, menu_title, item_title) is not None:
+            app.act({"Key": {"key": "escape"}})
+            app.act({"Wait": {"ms": 250}})
+
+
+def note_field(app):
+    for node in app.nodes():
+        if node.get("role") not in ("AXTextField", "AXTextArea"):
+            continue
+        labels = [str(node.get(key) or "") for key in ("title", "description", "placeholder")]
+        if any("Note" in text or "Add a note" in text for text in labels):
+            return node
+    return None
+
+
+def talk_it_through(bundle, results):
+    draft = "draft before shortcut"
+    with paired_app(bundle, results, include_main_menu=True) as (app, _):
+        app.wait_for(QUESTION, "AXButton")
+        check_menu_enabled(app, "File", "Talk It Through", False)
+        app.command("t")
+        app.act({"Wait": {"ms": 500}})
+        check(app.find(QUESTION, "AXButton") is not None, "Cmd-T left Inbox")
+        check(
+            app.find("Couldn’t open the conversation", "AXStaticText") is None,
+            "Cmd-T showed an unavailable conversation alert in Inbox",
+        )
+
+        app.press(QUESTION)
+        app.wait_for("Send", "AXButton")
+        button = app.wait_for("Talk it through", "AXButton")
+        check(
+            button.get("help") == "Talk it through (⌘T)",
+            f"Unexpected Talk it through help: {button.get('help')!r}",
+        )
+        button_label = button.get("title") or button.get("description")
+        check(button_label == "Talk it through", f"Unexpected label: {button_label!r}")
+        check_menu_enabled(app, "File", "Talk It Through", True)
+        app.screenshot("card")
+
+        more = app.wait_for("More", "AXMenuButton")
+        app.act({"Press": {"path": more["path"]}})
+        ask_back = app.wait_for("Ask back", "AXMenuItem")
+        app.act({"Press": {"path": ask_back["path"]}})
+        app.wait_for("Send Question", "AXButton")
+        check_menu_enabled(app, "File", "Talk It Through", False)
+        app.press("Cancel")
+        ui_check["wait_until"](
+            lambda: (
+                app.act({"Wait": {"ms": 250}}),
+                app.find("Send Question", "AXButton") is None,
+            )[1],
+            15,
+            "Ask back sheet never closed",
+        )
+        check_menu_enabled(app, "File", "Talk It Through", True)
+
+        field = ui_check["wait_until"](
+            lambda: (app.act({"Wait": {"ms": 250}}), note_field(app))[1],
+            30,
+            "The Note field never appeared",
+        )
+        app.act({"Press": {"path": field["path"]}})
+        app.act({"TypeText": {"path": field["path"], "text": draft}})
+        ui_check["wait_until"](
+            lambda: (app.act({"Wait": {"ms": 250}}), (note_field(app) or {}).get("value") == draft)[
+                1
+            ],
+            15,
+            "The Note field never received the draft text",
+        )
+        app.command("t")
+        app.wait_until_closed()
+        check(
+            app.find("Couldn’t open the conversation", "AXStaticText") is None,
+            "Cmd-T showed an unavailable conversation alert",
+        )
+
+        app.open()
+
+        def reopened():
+            app.act({"Wait": {"ms": 500}})
+            if app.find("Send", "AXButton"):
+                return True
+            row = app.find(QUESTION, "AXButton")
+            if row:
+                app.act({"Press": {"path": row["path"]}})
+            return False
+
+        ui_check["wait_until"](reopened, 30, "The card did not reopen")
+        restored = ui_check["wait_until"](
+            lambda: (app.act({"Wait": {"ms": 250}}), note_field(app))[1],
+            30,
+            "The Note field did not reappear",
+        )
+        check(
+            restored.get("value") == draft,
+            f"Reopened draft did not match: {restored.get('value')!r}",
+        )
+        app.screenshot("reopened")
+        return True
+
+
+FLOWS = {
+    "answer-card": answer_card,
+    "linked-hosts": linked_hosts,
+    "talk-it-through": talk_it_through,
+}
 
 
 def main(flow):
