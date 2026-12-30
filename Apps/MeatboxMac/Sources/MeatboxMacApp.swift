@@ -25,23 +25,7 @@ enum MeatboxMacApp {
                             keyEquivalent: "h")
         application.addItem(withTitle: "Quit Meatbox", action: #selector(app.terminate(_:)),
                             keyEquivalent: "q")
-        let file = menu("File", in: bar)
-        file.addItem(withTitle: "Open Inbox", action: #selector(delegate.openInbox),
-                     keyEquivalent: "n").target = delegate
-        file.addItem(withTitle: "Refresh", action: #selector(delegate.refresh),
-                     keyEquivalent: "r").target = delegate
-        file.addItem(withTitle: "Send Answer", action: #selector(delegate.sendAnswer),
-                     keyEquivalent: "\r").target = delegate
-        for (title, key, action) in [
-            ("Previous Card", "[", #selector(delegate.previousCard)),
-            ("Next Card", "]", #selector(delegate.nextCard)),
-        ] {
-            let item = file.addItem(withTitle: title, action: action, keyEquivalent: key)
-            item.keyEquivalentModifierMask = [.command, .shift]
-            item.target = delegate
-        }
-        file.addItem(withTitle: "Close", action: #selector(delegate.closeWindow),
-                     keyEquivalent: "w").target = delegate
+        buildFileMenu(in: bar, delegate: delegate)
         let edit = menu("Edit", in: bar)
         for (title, key, action) in [
             ("Undo", "z", Selector(("undo:"))), ("Cut", "x", #selector(NSText.cut(_:))),
@@ -53,6 +37,28 @@ enum MeatboxMacApp {
         app.windowsMenu = menu("Window", in: bar)
         app.mainMenu = bar
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private static func buildFileMenu(in bar: NSMenu, delegate: MacAppCoordinator) {
+        let file = menu("File", in: bar)
+        for (title, key, action) in [
+            ("Open Inbox", "n", #selector(delegate.openInbox)),
+            ("Refresh", "r", #selector(delegate.refresh)),
+            ("Send Answer", "\r", #selector(delegate.sendAnswer)),
+            ("Talk It Through", "t", #selector(delegate.talkItThrough)),
+        ] {
+            file.addItem(withTitle: title, action: action, keyEquivalent: key).target = delegate
+        }
+        for (title, key, action) in [
+            ("Previous Card", "[", #selector(delegate.previousCard)),
+            ("Next Card", "]", #selector(delegate.nextCard)),
+        ] {
+            let item = file.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command, .shift]
+            item.target = delegate
+        }
+        file.addItem(withTitle: "Close", action: #selector(delegate.closeWindow),
+                     keyEquivalent: "w").target = delegate
     }
 
     private static func menu(_ title: String, in bar: NSMenu) -> NSMenu {
