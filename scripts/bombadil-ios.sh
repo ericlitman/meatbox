@@ -275,7 +275,6 @@ def settle_notifications(sim, a, campaign):
             raise SystemExit(128 + stopped[0])
         require(200 <= code < 300 and session_ref[0],
                 f"WDA session failed during live setup ({code}): {created}")
-        # iOS requests notification permission asynchronously after activation.
         deadline = time.monotonic() + 4.0
         text = None
         while True:
