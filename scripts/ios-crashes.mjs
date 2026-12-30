@@ -199,6 +199,23 @@ function parseTextFrame(line, binaryImages) {
   return frame;
 }
 
+function parseTextBacktrace(lines, headerIdx, binaryImages) {
+  const frames = [];
+  if (headerIdx < 0) {
+    return frames;
+  }
+  for (const line of lines.slice(headerIdx + 1)) {
+    if (!line.trim() || /^Thread\s+\d+/.test(line) || /^Binary Images:\s*$/.test(line)) {
+      break;
+    }
+    const parsedFrame = parseTextFrame(line, binaryImages);
+    if (parsedFrame) {
+      frames.push(parsedFrame);
+    }
+  }
+  return frames;
+}
+
 function parseIpsTerminationReason(termination) {
   if (!termination) {
     return null;
@@ -264,7 +281,9 @@ function parseIpsCrashLog(rawText, fallback = {}) {
   }
   const usedImages = Array.isArray(payload.usedImages) ? payload.usedImages : [];
   const crashedThread = triggeredByThread !== null ? threads[triggeredByThread] : null;
-  const rawFrames = Array.isArray(crashedThread?.frames) ? crashedThread.frames : [];
+  const rawFrames = [payload.lastExceptionBacktrace, crashedThread?.frames].find(
+    (candidate) => Array.isArray(candidate) && candidate.length > 0,
+  ) ?? [];
 
   const frames = rawFrames.map((rawFrame, index) => {
     const img =
@@ -380,19 +399,12 @@ export function parseAppleCrashLog(rawText, fallback = {}) {
     crashedHeaderIdx = lines.findIndex((line) => plainThreadRe.test(line));
   }
 
-  const frames = [];
-  if (crashedHeaderIdx >= 0) {
-    for (let i = crashedHeaderIdx + 1; i < lines.length; i += 1) {
-      const line = lines[i];
-      if (!line.trim() || /^Thread\s+\d+/.test(line) || /^Binary Images:\s*$/.test(line)) {
-        break;
-      }
-      const parsedFrame = parseTextFrame(line, binaryImages);
-      if (parsedFrame) {
-        frames.push(parsedFrame);
-      }
-    }
-  }
+  const exceptionHeaderIdx = lines.findIndex((line) => /^Last Exception Backtrace:/.test(line));
+  const exceptionFrames = parseTextBacktrace(lines, exceptionHeaderIdx, binaryImages);
+  const frames =
+    exceptionFrames.length > 0
+      ? exceptionFrames
+      : parseTextBacktrace(lines, crashedHeaderIdx, binaryImages);
 
   const terminationReasonRaw = headers.get('Termination Reason');
   const terminationReason = terminationReasonRaw ? terminationReasonRaw.trim() : null;
@@ -703,6 +715,10 @@ export function redactSecrets(message, env = process.env) {
   return out;
 }
 
+function redactedExcerpt(text, maxLength, env) {
+  return redactSecrets(text, env).slice(0, maxLength);
+}
+
 function createAscJwt(env = process.env) {
   const missing = ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY'].filter((k) => !env[k]);
   if (missing.length > 0) {
@@ -823,9 +839,17 @@ function pickLatestResolvedTicket(resolvedTickets, preferredIdentifier) {
   })[0];
 }
 
-async function ascRequest(urlOrPath, { method = 'GET', body, env = process.env, fetchImpl = fetch } = {}) {
-  const baseUrl = (env.ASC_API_BASE_URL || DEFAULT_ASC_API_BASE_URL).replace(/\/$/, '');
-  const url = /^https?:\/\//.test(urlOrPath) ? urlOrPath : `${baseUrl}${urlOrPath}`;
+function ascUrlOnConfiguredOrigin(pathOrNextLink, env) {
+  const url = new URL(env.ASC_API_BASE_URL || DEFAULT_ASC_API_BASE_URL);
+  const basePath = url.pathname.replace(/\/$/, '');
+  const { pathname, search } = new URL(pathOrNextLink, url);
+  url.pathname = pathname.startsWith(`${basePath}/`) ? pathname : `${basePath}${pathname}`;
+  url.search = search;
+  return url.href;
+}
+
+async function ascRequest(pathOrNextLink, { method = 'GET', body, env = process.env, fetchImpl = fetch } = {}) {
+  const url = ascUrlOnConfiguredOrigin(pathOrNextLink, env);
   const targetPath = safeUrlPathname(url);
   const jwt = createAscJwt(env);
   const headers = {
@@ -848,7 +872,7 @@ async function ascRequest(urlOrPath, { method = 'GET', body, env = process.env, 
     });
   }
   if (!response.ok) {
-    const safeBody = redactSecrets(text.slice(0, 300), env);
+    const safeBody = redactedExcerpt(text, 300, env);
     throw new Error(`ASC ${method} ${targetPath} failed with HTTP ${response.status}: ${safeBody}`);
   }
   return text ? JSON.parse(text) : {};
@@ -910,7 +934,7 @@ async function postExceptionToPostHog(payload, { env = process.env, fetchImpl = 
   }
   if (!response.ok) {
     throw new Error(
-      `PostHog capture POST ${targetPath} failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 300), env)}`,
+      `PostHog capture POST ${targetPath} failed with HTTP ${response.status}: ${redactedExcerpt(text, 300, env)}`,
     );
   }
 }
@@ -1040,7 +1064,7 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
         status: 'unknown',
         activeTickets: [],
         resolvedTickets: [],
-        error: `Linear GraphQL POST ${targetPath} failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 200), env)}`,
+        error: `Linear GraphQL POST ${targetPath} failed with HTTP ${response.status}: ${redactedExcerpt(text, 200, env)}`,
       };
     }
     const payload = JSON.parse(text);

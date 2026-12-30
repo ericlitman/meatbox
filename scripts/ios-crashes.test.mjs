@@ -443,6 +443,43 @@ test('fingerprinting is deterministic across dynamic fields and groups Swift cra
   assert.ok(buildFingerprint(swift1).includes('InboxStore.applyDelta(_:)'));
   assert.equal(buildFingerprint(swiftNoInApp), 'ios-crash:MeatboxiOS:EXC_BREAKPOINT (SIGTRAP):image:UIKitCore');
 
+  const parseTextException = (thrower) =>
+    parseAppleCrashLog(
+      makeSwiftCrash({ terminationReason: 'SIGNAL 6 Abort trap: 6' }).replace(
+        'Thread 2 Crashed:',
+        [
+          'Last Exception Backtrace:',
+          '0   CoreFoundation                \t0x0000000195ee12fc __exceptionPreprocess + 164',
+          `1   MeatboxiOS                    \t0x0000000104a03000 ${thrower} + 48 (Thrower.swift:21)`,
+          '',
+          'Thread 2 Crashed:',
+        ].join('\n'),
+      ),
+    );
+  const parseIpsException = (thrower) =>
+    parseAppleCrashLog(
+      makeIpsCrash()
+        .replace('RUNNINGBOARD', 'SIGNAL')
+        .replace(
+          '"faultingThread"',
+          `"lastExceptionBacktrace":${JSON.stringify([
+            { imageIndex: 0, imageOffset: 164, symbol: '__exceptionPreprocess' },
+            { imageIndex: 1, imageOffset: 241664, symbol: thrower, symbolLocation: 48 },
+          ])},"faultingThread"`,
+        ),
+    );
+  for (const [parseException, exceptionType] of [
+    [parseTextException, 'EXC_BREAKPOINT (SIGTRAP)'],
+    [parseIpsException, 'EXC_CRASH (SIGKILL)'],
+  ]) {
+    for (const thrower of ['InboxView.save()', 'Camera.start()']) {
+      assert.equal(
+        buildFingerprint(parseException(thrower)),
+        `ios-crash:MeatboxiOS:${exceptionType}:${thrower}`,
+      );
+    }
+  }
+
   const longCrash = parseAppleCrashLog(
     makeSwiftCrash({ topSymbol: `VeryLongSymbolName_${'x'.repeat(300)}` }),
   );
@@ -1817,7 +1854,6 @@ test('sweep paginates oldest-first with --limit, isolates per-submission errors,
     }),
   };
 
-  let serverBaseUrl = '';
   const server = await startMockServer((req) => {
     if (req.path === '/asc/v1/apps/999000/betaFeedbackCrashSubmissions') {
       const page = req.searchParams.get('page');
@@ -1829,7 +1865,7 @@ test('sweep paginates oldest-first with --limit, isolates per-submission errors,
               { id: 'sub_mid', attributes: { createdDate: '2026-12-30T11:00:00Z' } },
             ],
             links: {
-              next: `${serverBaseUrl}/asc/v1/apps/999000/betaFeedbackCrashSubmissions?page=2`,
+              next: 'http://other.example.test/asc/v1/apps/999000/betaFeedbackCrashSubmissions?page=2',
             },
           },
         };
@@ -1870,7 +1906,6 @@ test('sweep paginates oldest-first with --limit, isolates per-submission errors,
     }
     return { status: 404, body: {} };
   });
-  serverBaseUrl = server.baseUrl;
 
   const stateDir = makeTempStateDir();
   const env = makeTestEnv(server.baseUrl);
@@ -1937,7 +1972,7 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
   ];
   let lastPostBody = null;
   let lastPatchBody = null;
-  let forceErrorWithEcho = false;
+  let rejectionDetail = null;
 
   const targetUrl = 'https://hooks.example.test/t3/secret-token-xyz987';
   const targetSecret = 'whsec_super_secret_hmac_value_123456';
@@ -1948,11 +1983,8 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
       return { body: { data: webhooks, links: {} } };
     }
     if (req.path === '/asc/v1/webhooks' && req.method === 'POST') {
-      if (forceErrorWithEcho) {
-        return {
-          status: 422,
-          body: { detail: `Rejected ${targetUrl} with ${targetSecret}` },
-        };
+      if (rejectionDetail) {
+        return { status: 422, body: { detail: rejectionDetail } };
       }
       lastPostBody = req.body;
       const created = {
@@ -2005,7 +2037,7 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
     assert.equal(webhooks[0].attributes.url, 'https://other.example.test/hooks/other');
 
     webhooks.pop();
-    forceErrorWithEcho = true;
+    rejectionDetail = `Rejected ${targetUrl} with ${targetSecret}`;
     const child = spawn(process.execPath, [SCRIPT_PATH, 'enroll'], {
       env: { ...process.env, ...env },
     });
@@ -2018,6 +2050,12 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
     assert.equal(stderr.includes(targetSecret), false);
     assert.equal(stderr.includes(targetUrl), false);
     assert.equal(redactSecrets(`leak ${targetSecret} ${targetUrl}`, env).includes(targetSecret), false);
+
+    rejectionDetail = `${'x'.repeat(270)}${targetSecret}`;
+    await assert.rejects(cmdEnroll({ env }), (err) => {
+      assert.equal(err.message.includes(targetSecret.slice(0, 12)), false, err.message);
+      return true;
+    });
   } finally {
     await server.close();
   }
