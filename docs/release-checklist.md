@@ -19,9 +19,12 @@ Keep it to these five. An item that has found nothing for ten releases is a cand
 - Use a throwaway server, a disposable Mac account and synthetic cards. Never use a real account.
 - Before you open a signed app on the Mac, follow
   [Open a signed app](#open-a-signed-app) every time.
-- Do not ask the owner. The agent that runs the release fixes real defects and decides the rest.
-- When an item cannot run, record `skipped`. When a failure does not matter to users, record
-  `fail-ship`. Give the reason in one line and ship.
+- Do not ask the owner. Never pause a release to ask the owner to restart a host, waive an item or
+  unblock a check. The agent that runs the release fixes real defects and decides the rest.
+- When an item cannot run — including a host fault the agent cannot clear without the owner (for
+  example, a minimal control app also shows no Accessibility windows on `<test-host>`) — record
+  `skipped` with a one-line public-safe reason and ship. When a failure does not matter to users,
+  record `fail-ship` with a one-line public-safe reason and ship.
 - Notes are public commit statuses. GitHub allows 140 characters, including the prefix `pass: `,
   `skipped: `, `fail, shipping: ` or `fail: `. Never name a host, account or device in one.
 - Put logs and screenshots in a comment on the release's Linear issue. Use that comment's URL as
@@ -29,7 +32,9 @@ Keep it to these five. An item that has found nothing for ten releases is a cand
 
 ## Start a candidate
 
-Use a Bash shell in the repository root. Pick a commit on `main` with green CI.
+Use a Bash shell in the repository root. Pick a commit on `main` with green CI. If
+[Verify the release gate](#verify-the-release-gate) applies to this release, read it before tagging
+`v$VERSION-pre.1`.
 
 ```sh
 VERSION=X.Y.Z
@@ -49,8 +54,9 @@ testers only.
 gh workflow run testflight.yml --ref "$CANDIDATE" -f marketing_version="$VERSION"
 ```
 
-Skip the upload when you install a development-signed build instead. State in the `iphone` note
-which build you tested.
+Skip the upload when you install a development-signed build instead, unless
+[Verify the release gate](#verify-the-release-gate) applies to this release. State in the `iphone`
+note which build you tested.
 
 ## Real iPhone
 
@@ -268,7 +274,10 @@ test-mac-run <test-host> "release-${SHA:0:7}" -- /bin/bash -c '
 ```
 
 A pass needs exit 0. The [`verify-meatbox` skill](../.claude/skills/verify-meatbox/SKILL.md#drive-the-local-service)
-defines the pass criteria and the rules for the disposable account.
+defines the pass criteria and the rules for the disposable account. If a host fault on `<test-host>`
+prevents the test from running (for example, a minimal control app also shows no Accessibility
+windows) and the agent cannot clear it without the owner, record `mac-smoke` as `skipped` with a
+one-line public-safe reason and ship; never pause the release to ask the owner for a host restart.
 
 ## What changed
 
@@ -293,12 +302,13 @@ A new result for an item replaces the earlier one.
 ## After a failure
 
 1. Record `fail`. The output names the item and the merges since the last release.
-2. Search Linear live for one open issue with this exact title. Update it with that output, or
+2. Check Linear live for one active issue with this exact title. Update it with that output, or
    create it if none is open.
 
    ```sh
-   linear-pp-cli issues search "Release checklist fails on v$VERSION" --team MEAT \
-     --data-source live --agent
+   linear-pp-cli issues list --team MEAT --state active --data-source live --limit 0 \
+     --agent --select identifier,title |
+     jq --arg title "Release checklist fails on v$VERSION" '[.[] | select(.title == $title)]'
    ```
 
 3. After the fix merges, start the next candidate, `v$VERSION-pre.<n+1>`, on the new commit.
@@ -317,7 +327,8 @@ A new result for an item replaces the earlier one.
 
 1. [Upgrade the live server](operations.md#compatibility-and-upgrades) to `$CANDIDATE`. Installed
    Mac apps update themselves soon after the release publishes, so the server goes first.
-2. Tag the candidate's exact commit.
+2. Tag the candidate's exact commit. If [Verify the release gate](#verify-the-release-gate) applies
+   to this release, follow its refusal step here before recording the fifth finished result.
 
 ```sh
 git tag "v$VERSION" "$SHA"
@@ -331,3 +342,64 @@ moving the tag.
 gh run list --branch "v$VERSION"
 gh run rerun <run-id> --failed
 ```
+
+## Verify the release gate
+
+Run this section once on the first final release containing it (expected `v0.2.2`), and on a later
+release only if the release-gate check itself changed since the last release: the `checklist` job in
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), the `prepare` checklist gate in
+[`.github/workflows/testflight.yml`](../.github/workflows/testflight.yml) or
+[`scripts/release-checklist.sh`](../scripts/release-checklist.sh). Ordinary releases skip this
+section.
+
+Never record a fake `pass`, `skipped` or `fail-ship` for an unrun or undecided check; the only
+rehearsed status is a labeled `fail`, which blocks final release. Never push a final tag while any
+checklist item is actually unrun, and never move a tag.
+
+### Failure and next candidate
+
+A real failure on a candidate satisfies this step. If no real failure occurs:
+
+1. Cut `v$VERSION-pre.1` on an earlier green `main` commit whose remaining merges up to the target
+   release commit leave at least one finished checklist item untouched, so no dummy commit or pull
+   request is needed.
+2. Wait for `v$VERSION-pre.1` to publish, then finish and record at least one untouched item on
+   its commit.
+3. Record one labeled rehearsal `fail` on `v$VERSION-pre.1`. Keep the note public-safe, within
+   GitHub's 140-character limit including the `fail: ` prefix, and clearly labeled as a rehearsal.
+4. Follow [After a failure](#after-a-failure): keep the script's printed item and merge list in one
+   Linear issue titled `Release checklist fails on v$VERSION`, marked as a rehearsal.
+5. Cut `v$VERSION-pre.2` on the newer target `main` commit and wait for its release. Genuinely run
+   the failed item and every item touched by the merges added since `v$VERSION-pre.1`
+   (`git log --first-parent --oneline "<old-commit>..$SHA"`).
+6. Carry every untouched finished item to `v$VERSION-pre.2` with its original evidence URL, its
+   original result and the note `carried from <old-commit>`.
+7. Close the rehearsal Linear issue after `v$VERSION-pre.2` replaces the failed status.
+
+### Internal-only TestFlight upload
+
+Run the manual `workflow_dispatch` TestFlight upload for a candidate even when the `iphone` check
+uses a development-signed build:
+
+```sh
+gh workflow run testflight.yml --ref "$CANDIDATE" -f marketing_version="$VERSION"
+```
+
+Record the internal-testing-only audience that App Store Connect reports for that build in the
+release's Linear issue. Never install that build over a real Meatbox app.
+
+### Refusal and recovery
+
+1. Finish all five checklist items on the final candidate commit.
+2. Record four of the five results, holding back only the recording of the fifth already-finished
+   result.
+3. Upgrade the live server to `$CANDIDATE`, then push the final `v$VERSION` tag on `$SHA`.
+4. Confirm that the `checklist` job in `release.yml` and the `prepare` job in `testflight.yml` both
+   fail naming that missing item, and that no build, signing, upload or publish job starts.
+5. Record the fifth already-finished result on `$SHA`, then rerun both failed runs on the same tag
+   and commit without moving the tag:
+
+   ```sh
+   gh run list --branch "v$VERSION"
+   gh run rerun <run-id> --failed
+   ```
