@@ -1092,6 +1092,9 @@ function writePrivateFileAtomic(filePath, content) {
 }
 
 function writeExclusivePrivateFile(filePath, content) {
+  const dir = path.dirname(filePath);
+  const tmpName = `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
   const flags =
     fs.constants.O_CREAT |
     fs.constants.O_EXCL |
@@ -1099,11 +1102,8 @@ function writeExclusivePrivateFile(filePath, content) {
     (fs.constants.O_NOFOLLOW || 0);
   let fd;
   try {
-    fd = fs.openSync(filePath, flags, 0o600);
-  } catch (err) {
-    if (err && err.code === "EEXIST") {
-      throw new Error("Refusing to overwrite pre-existing unrecorded crash log");
-    }
+    fd = fs.openSync(tmpPath, flags, 0o600);
+  } catch {
     throw new Error("Unable to create local crash log file");
   }
   try {
@@ -1111,13 +1111,26 @@ function writeExclusivePrivateFile(filePath, content) {
     fs.writeFileSync(fd, content, "utf8");
     fs.fsyncSync(fd);
   } catch (err) {
+    fs.closeSync(fd);
     try {
-      fs.unlinkSync(filePath);
+      fs.unlinkSync(tmpPath);
     } catch {
     }
     throw err;
+  }
+  fs.closeSync(fd);
+  try {
+    fs.linkSync(tmpPath, filePath);
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      throw new Error("Refusing to overwrite pre-existing unrecorded crash log");
+    }
+    throw new Error("Unable to create local crash log file");
   } finally {
-    fs.closeSync(fd);
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+    }
   }
 }
 
@@ -1611,6 +1624,21 @@ function buildPostHogExceptionEvent({
   return payload;
 }
 
+async function fetchRawCrashLog({ submissionId, env, fetchImpl }) {
+  validateSubmissionId(submissionId);
+  const { data: logDoc } = await ascRequest({
+    env,
+    fetchImpl,
+    method: "GET",
+    pathOrUrl: `/v1/betaFeedbackCrashSubmissions/${submissionId}/crashLog`,
+  });
+  const rawLog = logDoc?.data?.attributes?.logText;
+  if (typeof rawLog !== "string" || !rawLog.trim()) {
+    throw new Error("App Store Connect crash log is missing");
+  }
+  return rawLog;
+}
+
 async function fetchSubmissionAndLog({ submissionId, env, fetchImpl }) {
   validateSubmissionId(submissionId);
   const { data: subDoc } = await ascRequest({
@@ -1619,12 +1647,7 @@ async function fetchSubmissionAndLog({ submissionId, env, fetchImpl }) {
     method: "GET",
     pathOrUrl: `/v1/betaFeedbackCrashSubmissions/${submissionId}?include=build`,
   });
-  const { data: logDoc } = await ascRequest({
-    env,
-    fetchImpl,
-    method: "GET",
-    pathOrUrl: `/v1/betaFeedbackCrashSubmissions/${submissionId}/crashLog`,
-  });
+  const rawLog = await fetchRawCrashLog({ submissionId, env, fetchImpl });
 
   const subData = isPlainObject(subDoc?.data) ? subDoc.data : {};
   const included = Array.isArray(subDoc?.included) ? subDoc.included : [];
@@ -1636,11 +1659,6 @@ async function fetchSubmissionAndLog({ submissionId, env, fetchImpl }) {
     buildResource?.attributes?.version !== undefined && buildResource?.attributes?.version !== null
       ? String(buildResource.attributes.version)
       : null;
-
-  const rawLog = logDoc?.data?.attributes?.logText;
-  if (typeof rawLog !== "string" || !rawLog.trim()) {
-    throw new Error("App Store Connect crash log is missing");
-  }
 
   const parsedCrash = parseAppleCrashLog(rawLog);
   if (!parsedCrash.appBuild && buildVersion) {
@@ -1945,6 +1963,45 @@ function assertLogNotPreexistingUnrecorded(stateDir, submissionId, state) {
   throw new Error("Refusing to overwrite pre-existing unrecorded crash log");
 }
 
+async function ensureRecordedLogPresent({
+  logsDir,
+  logPath,
+  submissionId,
+  recorded,
+  env,
+  fetchImpl,
+}) {
+  assertStateDirSafe(logsDir);
+  let stat;
+  try {
+    stat = fs.lstatSync(logPath);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      throw new Error("Unable to inspect local crash log path");
+    }
+    const rawLog = await fetchRawCrashLog({ submissionId, env, fetchImpl });
+    ensurePrivateDir(logsDir);
+    writeExclusivePrivateFile(logPath, rawLog);
+    const fetchedSha = sha256Hex(rawLog);
+    if (recorded.logSha256 !== fetchedSha) {
+      recorded.logSha256 = fetchedSha;
+      return true;
+    }
+    return false;
+  }
+
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error("Refusing non-regular or symlink crash log");
+  }
+  if (
+    typeof recorded.logSha256 === "string" &&
+    sha256Hex(fs.readFileSync(logPath)) !== recorded.logSha256
+  ) {
+    throw new Error("Refusing to overwrite pre-existing unrecorded crash log");
+  }
+  return false;
+}
+
 export async function ingestSubmission(submissionId, options = {}) {
   validateSubmissionId(submissionId);
   const env = options.env || process.env;
@@ -1966,6 +2023,14 @@ export async function ingestSubmission(submissionId, options = {}) {
     if (isReplay) {
       const recorded = state.submissions[submissionId];
       const fingerprint = recorded.fingerprint;
+      let stateDirty = await ensureRecordedLogPresent({
+        logsDir,
+        logPath,
+        submissionId,
+        recorded,
+        env,
+        fetchImpl,
+      });
       const posthog = await lookupPostHogIssue({ fingerprint, env, fetchImpl });
       const linearRaw =
         options.linearResult || (await fetchAllActiveLinearIssues({ env, fetchImpl }));
@@ -1977,6 +2042,10 @@ export async function ingestSubmission(submissionId, options = {}) {
           state.fingerprints[fingerprint].posthogIssueId =
             state.fingerprints[fingerprint].posthogIssueId || posthog.issueId;
         }
+        stateDirty = true;
+      }
+
+      if (stateDirty) {
         writePrivateFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
       }
 
@@ -2035,66 +2104,60 @@ export async function ingestSubmission(submissionId, options = {}) {
       options.linearResult || (await fetchAllActiveLinearIssues({ env, fetchImpl }));
     const linear = filterActiveLinearTicketsForFingerprint(linearRaw, fingerprint);
 
+    assertLogNotPreexistingUnrecorded(stateDir, submissionId, state);
+
     const nowIso = new Date().toISOString();
+    state.submissions[submissionId] = {
+      submissionId,
+      fingerprint,
+      incidentId: fetched.parsedCrash.incidentId,
+      appVersion: fetched.parsedCrash.appVersion,
+      appBuild: fetched.parsedCrash.appBuild,
+      crashedAt: fetched.parsedCrash.crashedAt,
+      submittedAt: fetched.submittedAt,
+      ingestedAt: nowIso,
+      issueName: fetched.fingerprintInfo.issueName,
+      issueDescription: fetched.fingerprintInfo.issueDescription,
+      posthogEventUuid: posthogEvent.uuid,
+      posthogIssueId: posthog.issueId,
+      logFile: `logs/${submissionId}.crash`,
+      logSha256: sha256Hex(fetched.rawLog),
+    };
+
+    const existingFp = Object.hasOwn(state.fingerprints, fingerprint)
+      ? state.fingerprints[fingerprint]
+      : null;
+    if (existingFp) {
+      existingFp.lastSeenAt = nowIso;
+      existingFp.latestSubmissionId = submissionId;
+      if (!Array.isArray(existingFp.submissionIds)) {
+        existingFp.submissionIds = [];
+      }
+      if (!existingFp.submissionIds.includes(submissionId)) {
+        existingFp.submissionIds.push(submissionId);
+      }
+      if (!existingFp.posthogIssueId && posthog.issueId) {
+        existingFp.posthogIssueId = posthog.issueId;
+      }
+    } else {
+      state.fingerprints[fingerprint] = {
+        fingerprint,
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+        firstSubmissionId: submissionId,
+        latestSubmissionId: submissionId,
+        submissionIds: [submissionId],
+        linearId: null,
+        posthogIssueId: posthog.issueId,
+        runId: null,
+        coveredBuild: null,
+        ticketRecordedAt: null,
+      };
+    }
+
+    writePrivateFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
     ensurePrivateDir(logsDir);
     writeExclusivePrivateFile(logPath, fetched.rawLog);
-
-    try {
-      state.submissions[submissionId] = {
-        submissionId,
-        fingerprint,
-        incidentId: fetched.parsedCrash.incidentId,
-        appVersion: fetched.parsedCrash.appVersion,
-        appBuild: fetched.parsedCrash.appBuild,
-        crashedAt: fetched.parsedCrash.crashedAt,
-        submittedAt: fetched.submittedAt,
-        ingestedAt: nowIso,
-        issueName: fetched.fingerprintInfo.issueName,
-        issueDescription: fetched.fingerprintInfo.issueDescription,
-        posthogEventUuid: posthogEvent.uuid,
-        posthogIssueId: posthog.issueId,
-        logFile: `logs/${submissionId}.crash`,
-      };
-
-      const existingFp = Object.hasOwn(state.fingerprints, fingerprint)
-        ? state.fingerprints[fingerprint]
-        : null;
-      if (existingFp) {
-        existingFp.lastSeenAt = nowIso;
-        existingFp.latestSubmissionId = submissionId;
-        if (!Array.isArray(existingFp.submissionIds)) {
-          existingFp.submissionIds = [];
-        }
-        if (!existingFp.submissionIds.includes(submissionId)) {
-          existingFp.submissionIds.push(submissionId);
-        }
-        if (!existingFp.posthogIssueId && posthog.issueId) {
-          existingFp.posthogIssueId = posthog.issueId;
-        }
-      } else {
-        state.fingerprints[fingerprint] = {
-          fingerprint,
-          firstSeenAt: nowIso,
-          lastSeenAt: nowIso,
-          firstSubmissionId: submissionId,
-          latestSubmissionId: submissionId,
-          submissionIds: [submissionId],
-          linearId: null,
-          posthogIssueId: posthog.issueId,
-          runId: null,
-          coveredBuild: null,
-          ticketRecordedAt: null,
-        };
-      }
-
-      writePrivateFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
-    } catch (err) {
-      try {
-        fs.unlinkSync(logPath);
-      } catch {
-      }
-      throw err;
-    }
 
     const triage = decideCrashTriage({
       state,
