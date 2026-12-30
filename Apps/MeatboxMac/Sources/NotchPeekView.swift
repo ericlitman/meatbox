@@ -48,7 +48,7 @@ struct NotchPeekView: View {
         return Button { workspace.coordinator?.openPeek() } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: row.title).font(Appearance.subject).foregroundStyle(palette.text)
-                if let summary = workspace.summaries.text(for: row, request: request, in: store) {
+                if let summary = InboxRowSummaries.text(for: row, request: request) {
                     Text(verbatim: summary)
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                         .lineLimit(3).multilineTextAlignment(.leading)

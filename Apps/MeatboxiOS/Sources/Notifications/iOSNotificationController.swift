@@ -35,7 +35,7 @@ final class IOSNotificationController: NotificationController {
     ) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         let store = app.inbox
-        let probes = CardReadinessProbes.app(summaries: app.summaries, attachments: app.attachments)
+        let probes = CardReadinessProbes.app(attachments: app.attachments)
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .ios, environment: Self.environment,
                    foreground: { UIApplication.shared.applicationState == .active },
