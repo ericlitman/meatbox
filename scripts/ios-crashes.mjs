@@ -1371,22 +1371,7 @@ function resolveTriageDecision({
         isRegression: false,
       };
     }
-    if (fpRecord.regressionClaimedBy && fpRecord.regressionClaimedBy !== submissionId) {
-      return {
-        action: 'triage_in_progress',
-        needsNewTicket: false,
-        claimed: false,
-        claimedBy: fpRecord.regressionClaimedBy,
-        isRegression: true,
-      };
-    }
-    if (
-      isReplay &&
-      fpRecord.regressionClaimedBy === submissionId &&
-      fpRecord.regressionClaimedPid &&
-      fpRecord.regressionClaimedPid !== process.pid &&
-      isPidAlive(fpRecord.regressionClaimedPid)
-    ) {
+    if (fpRecord.regressionClaimedBy) {
       return {
         action: 'triage_in_progress',
         needsNewTicket: false,
@@ -1405,8 +1390,7 @@ function resolveTriageDecision({
       };
     }
     fpRecord.regressionClaimedBy = submissionId;
-    fpRecord.regressionClaimedAt = fpRecord.regressionClaimedAt || new Date().toISOString();
-    fpRecord.regressionClaimedPid = process.pid;
+    fpRecord.regressionClaimedAt = new Date().toISOString();
     return {
       action: 'create_ticket',
       needsNewTicket: true,
@@ -1429,31 +1413,6 @@ function resolveTriageDecision({
   if (!fpRecord.triageClaimedBy) {
     fpRecord.triageClaimedBy = submissionId;
     fpRecord.triageClaimedAt = new Date().toISOString();
-    fpRecord.triageClaimedPid = process.pid;
-    return {
-      action: 'create_ticket',
-      needsNewTicket: true,
-      claimed: true,
-      claimedBy: submissionId,
-      isRegression: false,
-    };
-  }
-
-  if (isReplay && fpRecord.triageClaimedBy === submissionId) {
-    if (
-      fpRecord.triageClaimedPid &&
-      fpRecord.triageClaimedPid !== process.pid &&
-      isPidAlive(fpRecord.triageClaimedPid)
-    ) {
-      return {
-        action: 'triage_in_progress',
-        needsNewTicket: false,
-        claimed: false,
-        claimedBy: fpRecord.triageClaimedBy,
-        isRegression: false,
-      };
-    }
-    fpRecord.triageClaimedPid = process.pid;
     return {
       action: 'create_ticket',
       needsNewTicket: true,
@@ -1770,6 +1729,7 @@ export async function cmdSweep({
             posthogIssueId: fp.posthogIssueId ?? null,
             posthogIssueUrl: fp.posthogIssueUrl ?? null,
             triageClaimedBy: fp.triageClaimedBy ?? null,
+            triageClaimedAt: fp.triageClaimedAt ?? null,
           }));
       })
     : [];

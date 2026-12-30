@@ -1458,6 +1458,159 @@ test('parallel webhook ingests and sweep claim each new fingerprint at most once
   }
 });
 
+test('overlapping and subsequent replays of an already-claimed fingerprint return triage_in_progress with full packet', async () => {
+  const logs = {
+    r1: makeRunningboardTextCrash({
+      versionLine: '0.2.1 (27)',
+      incidentId: '1111bbbb-2222-3333-4444-555555555555',
+    }),
+    p1: makeSwiftCrash({
+      incidentId: '2222bbbb-2222-3333-4444-555555555555',
+      topSymbol: 'GammaViewModel.load()',
+    }),
+    r2: makeRunningboardTextCrash({
+      versionLine: '0.2.2 (28)',
+      incidentId: '3333bbbb-2222-3333-4444-555555555555',
+    }),
+  };
+
+  let sweepSubmissions = ['r1', 'p1'];
+  let releaseSweepP1 = null;
+  let notifySweepAtP1 = null;
+  let delayReplayLinear = false;
+  let releaseReplayLinear = null;
+  let notifyReplayAtLinear = null;
+
+  const server = await startMockServer(async (req) => {
+    if (req.path === '/asc/v1/apps/999003/betaFeedbackCrashSubmissions') {
+      return {
+        body: {
+          data: sweepSubmissions.map((id, i) => ({
+            id,
+            attributes: { createdDate: `2026-12-30T10:0${i}:00Z` },
+          })),
+          links: {},
+        },
+      };
+    }
+    const subMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)$/);
+    if (subMatch && logs[subMatch[1]]) {
+      if (subMatch[1] === 'p1' && releaseSweepP1) {
+        if (notifySweepAtP1) {
+          notifySweepAtP1();
+          notifySweepAtP1 = null;
+        }
+        await releaseSweepP1;
+      }
+      return {
+        body: {
+          data: {
+            id: subMatch[1],
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T10:00:00Z' },
+          },
+        },
+      };
+    }
+    const logMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)\/crashLog$/);
+    if (logMatch && logs[logMatch[1]]) {
+      return { body: { data: { attributes: { logText: logs[logMatch[1]] } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      if (delayReplayLinear && releaseReplayLinear) {
+        delayReplayLinear = false;
+        if (notifyReplayAtLinear) {
+          notifyReplayAtLinear();
+          notifyReplayAtLinear = null;
+        }
+        await releaseReplayLinear;
+      }
+      return { status: 200, body: { data: { issues: { nodes: [] } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  const childEnv = { ...process.env, ...makeTestEnv(server.baseUrl) };
+
+  const runOverlapCase = async (targetSubmissionId) => {
+    let resolveP1;
+    let resolveLinear;
+    releaseSweepP1 = new Promise((resolve) => {
+      resolveP1 = resolve;
+    });
+    const sweepAtP1 = new Promise((resolve) => {
+      notifySweepAtP1 = resolve;
+    });
+    releaseReplayLinear = new Promise((resolve) => {
+      resolveLinear = resolve;
+    });
+    const replayAtLinear = new Promise((resolve) => {
+      notifyReplayAtLinear = resolve;
+    });
+
+    const sweepPromise = execFileAsync(
+      process.execPath,
+      [SCRIPT_PATH, 'sweep', '--app-id', '999003', '--state-dir', stateDir],
+      { env: childEnv },
+    );
+    await sweepAtP1;
+
+    delayReplayLinear = true;
+    const replayPromise = execFileAsync(
+      process.execPath,
+      [SCRIPT_PATH, 'ingest', targetSubmissionId, '--state-dir', stateDir],
+      { env: childEnv },
+    );
+    await replayAtLinear;
+
+    resolveP1();
+    const sweepRes = await sweepPromise;
+    resolveLinear();
+    const replayRes = await replayPromise;
+
+    return {
+      sweepOut: JSON.parse(sweepRes.stdout),
+      replayOut: JSON.parse(replayRes.stdout),
+    };
+  };
+
+  try {
+    const newFpCase = await runOverlapCase('r1');
+    const sweepR1 = newFpCase.sweepOut.ingested.find((p) => p.submissionId === 'r1');
+    assert.equal(sweepR1.triage.action, 'create_ticket');
+    assert.equal(sweepR1.triage.needsNewTicket, true);
+    assert.equal(newFpCase.replayOut.alreadyIngested, true);
+    assert.equal(newFpCase.replayOut.triage.action, 'triage_in_progress');
+    assert.equal(newFpCase.replayOut.triage.needsNewTicket, false);
+    assert.equal(newFpCase.replayOut.triage.claimedBy, 'r1');
+    assert.ok(newFpCase.replayOut.rawLogPath);
+    assert.equal(newFpCase.replayOut.recorded.linearTicketId, null);
+
+    await cmdRecordTicket('r1', 'MEAT-910', { stateDir, env: makeTestEnv(server.baseUrl) });
+    sweepSubmissions = ['r2', 'p1'];
+    const stateBeforeReg = JSON.parse(fs.readFileSync(path.join(stateDir, 'state.json'), 'utf8'));
+    delete stateBeforeReg.submissions.p1;
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify(stateBeforeReg, null, 2));
+
+    const regCase = await runOverlapCase('r2');
+    const sweepR2 = regCase.sweepOut.ingested.find((p) => p.submissionId === 'r2');
+    assert.equal(sweepR2.triage.action, 'create_ticket');
+    assert.equal(sweepR2.triage.isRegression, true);
+    assert.equal(regCase.replayOut.alreadyIngested, true);
+    assert.equal(regCase.replayOut.triage.action, 'triage_in_progress');
+    assert.equal(regCase.replayOut.triage.needsNewTicket, false);
+    assert.equal(regCase.replayOut.triage.isRegression, true);
+    assert.equal(regCase.replayOut.triage.claimedBy, 'r2');
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
 test('sweep paginates oldest-first with --limit, isolates per-submission errors, and reports unrecorded fingerprints', async () => {
   const ingestedOrder = [];
   let failSub2 = true;

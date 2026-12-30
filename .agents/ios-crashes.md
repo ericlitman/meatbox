@@ -54,8 +54,9 @@ ingested packets or `unrecordedFingerprints`:
      `secrets-run meatbox <secrets-env> -- node scripts/ios-crashes.mjs ingest <submissionId>`
    - Daily sweep run:
      `secrets-run meatbox <secrets-env> -- node scripts/ios-crashes.mjs sweep`
-   - For any entry in `unrecordedFingerprints`, replay `ingest <firstSubmissionId>` to obtain the
-     full triage packet without re-posting to PostHog.
+   - For any entry in `unrecordedFingerprints`, skip it if a live webhook triage session is
+     already active for `triageClaimedBy`; otherwise replay `ingest <firstSubmissionId>` to obtain
+     the full triage packet without re-posting to PostHog.
 2. **Check `linear.status` and `triage.action`:**
    - **`linear.status === "unknown"` (`triage.action === "linear_check_failed"`):** Never assume
      there is no duplicate. Stop and report the Linear API failure so the next sweep or retry can
@@ -68,8 +69,12 @@ ingested packets or `unrecordedFingerprints`:
      ID, and PostHog link; on a replay (`alreadyIngested === true`), skip re-commenting the same
      occurrence. If `recorded.linearTicketId` is still null or missing `posthogIssueId`, run
      `record-ticket <submissionId> <activeTicketId> [--posthog-issue-id <id>]`, then stop.
-   - **`triage.action === "triage_in_progress"`:** A concurrent webhook or sweep run already
-     claimed this new fingerprint. Stop without filing a second ticket.
+   - **`triage.action === "triage_in_progress"`:** Another webhook or sweep run already claimed
+     this fingerprint (or regression). For an incoming webhook trigger, stop without filing a
+     second ticket. Only when explicitly resuming an abandoned `unrecordedFingerprints` entry from
+     a daily sweep — after confirming no live triage session is currently running for
+     `triage.claimedBy` and `linear.activeTickets` is empty and `recorded.linearTicketId` is null
+     — resume at step 3 using the replayed triage packet.
    - **`triage.action === "resolved_build"` or `"already_ticketed"`:** A previously recorded or
      resolved ticket already covers this build (either its build number is at or below
      `coveredBuild`, or its ASC build `uploadedDate` / crash timestamp predates the ticket's
