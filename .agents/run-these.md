@@ -18,6 +18,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 swift test
 (cd web && pnpm install --frozen-lockfile && pnpm build:about && git diff --exit-code --stat)
+node --test scripts/ios-crashes.test.mjs
 cargo build -p meatbox-cli
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -destination 'platform=macOS' -derivedDataPath DerivedData build
