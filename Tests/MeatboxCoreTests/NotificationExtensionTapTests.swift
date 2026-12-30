@@ -16,18 +16,11 @@ extension NotificationTapSyncTests {
         let engine = try SyncEngine(account: service, transport: harness.server,
                                     settleOutgoing: false)
         let row = try #require(harness.store.projection[.toAnswer].first)
-        let summaries = InboxRowSummaries()
         let input = InboxSummaryInput(row, request: request)
-        let initial = summaries.text(for: row, request: request, in: harness.store)
+        let initial = InboxRowSummaries.text(for: row, request: request)
         #expect(initial == input.fallback)
         await harness.server.publish(request.updating(state), seq: 2)
         try await engine.pullOnly()
-        let summary = try CachedSummary(key: #require(input.cacheKey), text: "Choose the layout")
-        if state == .open {
-            #expect(await engine.saveSummary(summary, for: row.id) {
-                InboxSummaryInput($0, request: $1).cacheKey == summary.key
-            })
-        }
         let media = try #require(row.thumbnailMedia(in: request))
         try cacheImage(bytes, at: service.blob(media.digest))
         let (controller, store) = try tapTarget(harness, root: root, cold: cold)
@@ -41,8 +34,7 @@ extension NotificationTapSyncTests {
         try await harness.server.waitForChangeCall(3)
         #expect(store.refreshing)
         if state == .open {
-            #expect(store.savedSummaries[row.id.stringValue] == summary)
-            #expect(summaries.text(for: row, request: request, in: store) == summary.text)
+            #expect(InboxRowSummaries.text(for: row, request: request) == input.fallback)
         }
         let files = AttachmentStore(fixturesAt: root.appending(path: "absent.json"), account: app)
         let cached = try await files.file(for: media)

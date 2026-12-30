@@ -2,12 +2,8 @@ import MeatboxCore
 import SwiftUI
 
 extension CardReadinessProbes {
-    @MainActor static func app(
-        summaries: InboxRowSummaries, attachments: AttachmentStore?
-    ) -> Self {
-        Self(prepareSummary: { id, store in
-            await summaries.waitUntilReady(for: id, in: store)
-        }, prepareThumbnail: { id, store in
+    @MainActor static func app(attachments: AttachmentStore?) -> Self {
+        Self(prepareSummary: { _, _ in }, prepareThumbnail: { id, store in
             guard let files = attachments,
                   let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
                   let request = try? store.request(for: row),

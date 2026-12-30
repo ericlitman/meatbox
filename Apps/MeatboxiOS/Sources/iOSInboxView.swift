@@ -27,13 +27,9 @@ struct IOSInboxView: View {
     @State private var refreshes = 0
 
     var body: some View {
-        let inputs = app.summaries.inputs(in: store, unfiltered: true)
         NavigationStack(path: $app.path) {
             inboxContent
                 .onChange(of: store.projection.rows, initial: true) { receiveLive() }
-                .onChange(of: inputs, initial: true) { _, inputs in
-                    app.summaries.update(inputs, in: store)
-                }
                 .onChange(of: store.cache.unsupported) { receiveLive() }
                 .onChange(of: store.filter) { applyLive() }
                 .task(id: store.cache.cursor) { await app.synced(store) }
@@ -111,7 +107,6 @@ struct IOSInboxView: View {
                 }
             }
             .onChange(of: scrolling, initial: true) { _, scrolling in
-                app.summaries.setHolding(scrolling)
                 buffer.holding = scrolling
             }
             .refreshable {
@@ -292,7 +287,7 @@ extension IOSInboxView {
         let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
             let request = store.shownRequest(for: row, in: buffer.shown?.cache.requests ?? [:])
-            let summary = app.summaries.text(for: row, request: request, in: store)
+            let summary = InboxRowSummaries.text(for: row, request: request)
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
                 summary: summary, showProject: showProject, selected: returned == row.id
