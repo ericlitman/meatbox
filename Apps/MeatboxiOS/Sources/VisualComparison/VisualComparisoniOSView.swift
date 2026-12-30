@@ -64,11 +64,23 @@ struct PlatformComparison: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     CompareButton(review: review)
-                    WrappingRow(alignment: .trailing) { CanvasTools(review: review) }
+                    canvasTools
                 }
             }
         } else {
-            WrappingRow(alignment: .trailing) { CanvasTools(review: review) }
+            canvasTools
         }
+    }
+
+    private var canvasTools: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                CanvasTools(review: review)
+            }
+            VStack(alignment: .trailing, spacing: 8) {
+                CanvasTools(review: review)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
