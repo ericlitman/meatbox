@@ -53,40 +53,29 @@ Before instead.
 
 ### iOS and macOS SwiftUI previews
 
-On an Apple Silicon Mac where `swapify` is installed, use Swapify in the throwaway draft checkout
-for both initial Before/After drafts and mark redraws on iOS (26 or later) and macOS SwiftUI apps.
+On an Apple Silicon Mac where `swapify` is installed, use it in the draft checkout for first drafts
+and mark redraws of iOS and macOS SwiftUI apps.
 
-1. Before first launch, configure the draft checkout to load synthetic or fixture data. For apps
-   that store local accounts or credentials, isolate storage too. A new bundle ID alone does not
-   separate App Groups or shared keychain groups. Swapify cannot pass custom launch arguments and
-   builds macOS Debug previews with App Sandbox and hardened runtime disabled via
-   `ENABLE_APP_SANDBOX=NO` (if a target instead sets `com.apple.security.app-sandbox` directly in
-   its `.entitlements` file, disable it in the throwaway checkout or fall back to normal
-   `xcodebuild`).
-2. In the folder containing the `.xcodeproj` or `.xcworkspace`, run:
+1. Before the first launch, change the draft's code to load fixture data and to use no real account,
+   file, App Group or keychain storage. Swapify cannot pass launch arguments, and a new bundle ID
+   alone does not separate shared or hard-coded storage. Keep this setup in Before and in every
+   After.
+2. In the folder with the `.xcodeproj` or `.xcworkspace`, run `swapify init --no-agents`. Add
+   `--scheme <name>` or `--project <path>` when several exist.
+3. Launch the app:
+   - iOS 26 or later simulator that you leased or booted: `swapify run --udid <simulator-udid>`
+   - Connected iPhone with iOS 26 or later: `swapify run --device --udid <device-udid>`
+   - macOS app: `swapify run --mac`. If its `.entitlements` file turns on
+     `com.apple.security.app-sandbox`, turn that off in the draft checkout first.
+4. For the first draft, capture Before with `swapify screenshot`. For a redraw, reuse the saved
+   original Before.
+5. Edit the Swift files and run `swapify reload <file>`, which also captures After. Copy that image
+   out of `.swapify`, because the next launch deletes it.
 
-   ```sh
-   swapify init --no-agents
-   ```
-
-   Pass `--scheme <name>` or `--project <path>` when several exist.
-3. Launch the target app:
-   - iOS simulator that you leased or booted: `swapify run --udid <simulator-udid>`
-   - Connected iPhone: `swapify run --device`
-   - macOS app: `swapify run --mac`
-4. For the first draft, capture the Before frame with `swapify screenshot`. Pass `--full` for the
-   whole simulator or iPhone screen; macOS captures the app window either way. For a redraw, reuse
-   the saved original Before.
-5. Edit Swift files and run `swapify reload <file>` (which reloads and captures a screenshot unless
-   `--no-snapshot` is passed), or capture After with `swapify screenshot`.
-
-Capture Before and After with the same method. If you switch capture methods, recapture both, with
-Before from the app's code without any draft change.
-
-After a type memory-layout change, a refused reload, or a crash, repeat the same launch command,
-including `--udid`, `--device` or `--mac`, or perform a normal `xcodebuild` build and capture. Fall
-back to a normal `xcodebuild` build and capture whenever `swapify` is missing, unsupported, or
-failing (for example, on symlinked source files).
+If a reload is refused or the app crashes, repeat the exact launch command from step 3. Once it
+succeeds, capture After with `swapify screenshot`. If Swapify is missing or still fails, build with
+`xcodebuild` and capture both images that way, with Before from the original code plus only step 1's
+setup.
 
 ## Off, or no draft possible: pin the Before
 
