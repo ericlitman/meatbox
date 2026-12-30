@@ -8,3 +8,4 @@
 - Code is written and reviewed against `CODING_STANDARDS.md`. `REVIEW.md` records what a reviewer cannot see in a diff.
 - Follow `.agents/run-these.md` for setup, checks and live proof.
 - Follow `.agents/babysit-pr.md` for PR checks, findings and service operations.
+- Follow `.agents/ios-crashes.md` for TestFlight iOS crash ingestion, triage and enrollment.
