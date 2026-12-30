@@ -20,10 +20,7 @@ enum LocalInstallation {
         let accountId: AccountId?
     }
 
-    @MainActor static func install(
-        helper: MacServiceHelperController, enrollment: OwnerEnrollment
-    ) async throws -> ServerAccount? {
-        guard helper.available else { return nil }
+    @MainActor static func initialize(_ enrollment: OwnerEnrollment) async throws -> Bool {
         let binary = MacServiceHelperController.binary
         let input = Pipe()
         let output = Pipe()
@@ -39,8 +36,7 @@ enum LocalInstallation {
         let data = Data(first.utf8)
         let status = try JSONDecoder().decode(Status.self, from: data)
         if status.status == "external_listener" {
-            helper.external()
-            return nil
+            return false
         }
         if status.status == "proposal" {
             let proposal = try JSONDecoder().decode(Proposal.self, from: data)
@@ -55,33 +51,15 @@ enum LocalInstallation {
                   let receipt = try? JSONDecoder().decode(Status.self, from: Data(line.utf8)),
                   receipt.status == "committed", receipt.accountId == account.id
             else { throw PairingProblem.save }
-        } else if status.status != "already_initialized" {
-            return nil
         }
         await Task.detached { child.waitUntilExit() }.value
         guard child.terminationStatus == 0, let id = status.accountId else {
             throw PairingProblem.save
         }
-        guard try status.status == "proposal" || enrollment.hasPending(id) else { return nil }
-        UserDefaults.standard.set(id.stringValue, forKey: "managedAccount")
-        return try await connect(id, helper: helper, enrollment: enrollment)
-    }
-
-    @MainActor private static func connect(
-        _ id: AccountId, helper: MacServiceHelperController, enrollment: OwnerEnrollment
-    ) async throws -> ServerAccount {
-        await helper.start()
-        while helper.running {
-            if await (try? MeatboxRuntime.fetchHealth()) != nil {
-                let found = try await ServerDiscovery.discover(saved: [])
-                guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
-                      try await enrollment.resume(local.account)
-                else { throw PairingProblem.changed }
-                return local.account
-            }
-            try await Task.sleep(for: .seconds(1))
+        if try enrollment.hasPending(id) {
+            UserDefaults.standard.set(id.stringValue, forKey: "managedAccount")
         }
-        throw PairingProblem.unreachable
+        return true
     }
 
     static func skill(_ command: String, binary: URL) async throws {
@@ -139,6 +117,24 @@ extension MacWorkspace {
                                       forKey: "installedCLIBuild")
         }
         return outcome
+    }
+
+    func installLocalCLI() async throws {
+        let outcome = try await updateLocalCLI()
+        if outcome == .updated || outcome == .current {
+            try? await LocalInstallation.skill(
+                "install", binary: LocalInstallation.cliDestination
+            )
+        }
+    }
+
+    func installPendingLocalCLI(for account: ServerAccount) async throws {
+        try Task.checkCancellation()
+        guard (try? enrollment.hasPending(account.id)) == true,
+              await helper.serves(account)
+        else { return }
+        try await installLocalCLI()
+        try Task.checkCancellation()
     }
 
     func refreshLocalCLI() async {

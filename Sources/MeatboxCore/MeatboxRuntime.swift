@@ -11,9 +11,11 @@ public enum MeatboxRuntime {
         public let endpoint: String
     }
 
-    public static func fetchHealth() async throws -> LocalHealth {
+    public static func fetchHealth(timeout: TimeInterval = 5) async throws -> LocalHealth {
         let url = URL(string: "\(defaultEndpoint)/health")!
-        let (data, response) = try await URLSession.shared.data(from: url)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
