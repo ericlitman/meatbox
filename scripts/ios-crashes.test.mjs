@@ -19,8 +19,10 @@ import {
   cmdIngest,
   cmdRecordTicket,
   cmdSweep,
+  descriptionContainsExactFingerprint,
   parseAppleCrashLog,
   redactSecrets,
+  toPostHogStoredFingerprint,
 } from './ios-crashes.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -616,7 +618,7 @@ test('ingest handles PostHog capture failure, missing lookup key, Linear failure
   let posthogStatus = 500;
   let posthogCalls = 0;
   let posthogLookupCalls = 0;
-  let posthogIssues = [];
+  const posthogFingerprints = new Map();
   let linearMode = 'error';
   let linearAuthSeen = null;
   let linearNodes = [];
@@ -668,9 +670,20 @@ test('ingest handles PostHog capture failure, missing lookup key, Linear failure
       assert.equal(JSON.stringify(req.body).includes('never-store@example.test'), false);
       return { status: posthogStatus, body: { status: posthogStatus === 200 ? 1 : 0 } };
     }
-    if (req.path === '/posthog/api/projects/836202/error_tracking/issues/' && req.method === 'GET') {
+    if (
+      req.path === '/posthog/api/projects/836202/error_tracking/fingerprints/resolve/' &&
+      req.method === 'GET'
+    ) {
       posthogLookupCalls += 1;
-      return { status: 200, body: { count: posthogIssues.length, results: posthogIssues } };
+      const fpParam = req.searchParams.get('fingerprint');
+      const record = posthogFingerprints.get(fpParam);
+      if (!record) {
+        return {
+          status: 404,
+          body: { type: 'invalid_request', code: 'not_found', detail: 'Fingerprint not found' },
+        };
+      }
+      return { status: 200, body: record };
     }
     if (req.path === '/linear/graphql' && req.method === 'POST') {
       linearAuthSeen = req.headers.authorization;
@@ -773,13 +786,501 @@ test('ingest handles PostHog capture failure, missing lookup key, Linear failure
     assert.equal(sameBuildPacket.triage.action, 'resolved_build');
     assert.equal(sameBuildPacket.triage.needsNewTicket, false);
 
-    posthogIssues = [{ id: 'ph_issue_99', fingerprint: replayClaimed.fingerprint }];
+    posthogFingerprints.set(toPostHogStoredFingerprint(replayClaimed.fingerprint), {
+      id: 'fp_row_99',
+      fingerprint: toPostHogStoredFingerprint(replayClaimed.fingerprint),
+      issue_id: 'ph_issue_99',
+      created_at: '2026-12-31T08:00:00.000Z',
+    });
     const newerBuildPacket = await cmdIngest('sub_ing_3', { stateDir, env: envWithPhKey });
+    assert.equal(newerBuildPacket.posthog.lookupStatus, 'resolved');
+    assert.equal(newerBuildPacket.posthog.issueId, 'ph_issue_42');
     assert.equal(newerBuildPacket.triage.action, 'create_ticket');
     assert.equal(newerBuildPacket.triage.needsNewTicket, true);
     assert.equal(newerBuildPacket.triage.isRegression, true);
   } finally {
     await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('PostHog fingerprint resolve maps both short and >64-byte SHA-512 fingerprints to issue links', async () => {
+  const seenParams = [];
+  const fingerprints = new Map();
+  const shortLog = makeRunningboardTextCrash();
+  const longLog = makeSwiftCrash({
+    topSymbol: 'InboxStore.applyDelta(_:)',
+    secondSymbol: 'SyncCoordinator.handlePush(_:)',
+  });
+  const shortFp = buildFingerprint(parseAppleCrashLog(shortLog));
+  const longFp = buildFingerprint(parseAppleCrashLog(longLog));
+  assert.ok(Buffer.byteLength(shortFp, 'utf8') <= 64);
+  assert.ok(Buffer.byteLength(longFp, 'utf8') > 64);
+
+  const shortStored = toPostHogStoredFingerprint(shortFp);
+  const longStored = toPostHogStoredFingerprint(longFp);
+  assert.equal(shortStored, shortFp);
+  assert.equal(longStored, crypto.createHash('sha512').update(longFp, 'utf8').digest('hex'));
+
+  fingerprints.set(shortStored, {
+    id: 'fp_short_1',
+    fingerprint: shortStored,
+    issue_id: 'issue-uuid-short',
+    created_at: '2026-12-30T12:00:00Z',
+  });
+  fingerprints.set(longStored, {
+    id: 'fp_long_1',
+    fingerprint: longStored,
+    issue_id: 'issue-uuid-long',
+    created_at: '2026-12-30T12:01:00Z',
+  });
+
+  const logs = { sub_ph_short: shortLog, sub_ph_long: longLog };
+  const server = await startMockServer((req) => {
+    const subMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)$/);
+    if (subMatch && logs[subMatch[1]]) {
+      return {
+        body: {
+          data: {
+            id: subMatch[1],
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T12:00:00Z' },
+          },
+        },
+      };
+    }
+    const logMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)\/crashLog$/);
+    if (logMatch && logs[logMatch[1]]) {
+      return { body: { data: { attributes: { logText: logs[logMatch[1]] } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (
+      req.path === '/posthog/api/projects/836202/error_tracking/fingerprints/resolve/' &&
+      req.method === 'GET'
+    ) {
+      const fp = req.searchParams.get('fingerprint');
+      seenParams.push(fp);
+      const record = fingerprints.get(fp);
+      return record ? { status: 200, body: record } : { status: 404, body: { detail: 'Not found' } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      return { status: 200, body: { data: { issues: { nodes: [] } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const env = makeTestEnv(server.baseUrl, { POSTHOG_CLI_API_KEY: 'phx_synth_key' });
+    const shortPacket = await cmdIngest('sub_ph_short', { stateDir, env });
+    assert.equal(shortPacket.posthog.lookupStatus, 'resolved');
+    assert.equal(shortPacket.posthog.issueId, 'issue-uuid-short');
+    assert.equal(
+      shortPacket.posthog.issueUrl,
+      `${server.baseUrl}/posthog/project/836202/error_tracking/issue-uuid-short`,
+    );
+
+    const longPacket = await cmdIngest('sub_ph_long', { stateDir, env });
+    assert.equal(longPacket.posthog.lookupStatus, 'resolved');
+    assert.equal(longPacket.posthog.issueId, 'issue-uuid-long');
+    assert.equal(
+      longPacket.posthog.issueUrl,
+      `${server.baseUrl}/posthog/project/836202/error_tracking/issue-uuid-long`,
+    );
+    assert.deepEqual(seenParams, [shortStored, longStored]);
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('Linear dedupe rejects prefix substrings and ignores Duplicate-state closed tickets', async () => {
+  const shortFp = 'ios-crash:MeatboxiOS:EXC_BREAKPOINT (SIGTRAP):closure #1 in A.load()';
+  const longFp = `${shortFp} > B.refresh()`;
+
+  assert.equal(descriptionContainsExactFingerprint(`Fingerprint: ${longFp}`, shortFp), false);
+  assert.equal(descriptionContainsExactFingerprint(`Fingerprint: \`${longFp}\``, shortFp), false);
+  assert.equal(descriptionContainsExactFingerprint(`Fingerprint: ${shortFp}`, shortFp), true);
+  assert.equal(descriptionContainsExactFingerprint(`Fingerprint: \`${shortFp}\``, shortFp), true);
+  assert.equal(descriptionContainsExactFingerprint(`| Fingerprint | ${shortFp} |`, shortFp), true);
+  assert.equal(descriptionContainsExactFingerprint(`Fingerprint: ${longFp}`, longFp), true);
+
+  const shortCrashLog = [
+    'Incident Identifier: 11111111-1111-1111-1111-111111111111',
+    'Hardware Model:      iPhone19,4',
+    'Process:             MeatboxiOS [100]',
+    'Identifier:          app.meatbox.ios',
+    'Version:             0.2.1 (27)',
+    'Date/Time:           2026-12-30 01:10:05.0000 -0500',
+    'OS Version:          iPhone OS 27.3.1 (24C101)',
+    'Report Version:      104',
+    '',
+    'Exception Type:  EXC_BREAKPOINT (SIGTRAP)',
+    'Termination Reason: SIGNAL 5 Trace/BPT trap: 5',
+    'Triggered by Thread:  0',
+    '',
+    'Thread 0 Crashed:',
+    '0   MeatboxiOS                    \t0x0000000104a01048 closure #1 in A.load() + 12 (A.swift:10)',
+  ].join('\n');
+
+  let linearQuerySeen = '';
+  let linearNodes = [
+    {
+      id: 'issue_prefix',
+      identifier: 'MEAT-901',
+      title: 'Longer stack crash',
+      url: 'https://linear.app/example/issue/MEAT-901',
+      description: `Fingerprint: ${longFp}`,
+      state: { name: 'In Progress', type: 'started' },
+    },
+    {
+      id: 'issue_dup_state',
+      identifier: 'MEAT-902',
+      title: 'Closed duplicate ticket',
+      url: 'https://linear.app/example/issue/MEAT-902',
+      description: `Fingerprint: ${shortFp}`,
+      state: { name: 'Duplicate', type: 'duplicate' },
+    },
+  ];
+
+  const server = await startMockServer((req) => {
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_prefix') {
+      return {
+        body: {
+          data: {
+            id: 'sub_prefix',
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T12:00:00Z' },
+          },
+        },
+      };
+    }
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_prefix/crashLog') {
+      return { body: { data: { attributes: { logText: shortCrashLog } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      linearQuerySeen = req.body.query;
+      return { status: 200, body: { data: { issues: { nodes: linearNodes } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const env = makeTestEnv(server.baseUrl);
+    const pkt = await cmdIngest('sub_prefix', { stateDir, env });
+    assert.equal(pkt.fingerprint, shortFp);
+    assert.match(linearQuerySeen, /nin:\s*\["canceled",\s*"duplicate"\]/);
+    assert.deepEqual(pkt.linear.activeTickets, []);
+    assert.equal(pkt.triage.action, 'create_ticket');
+    assert.equal(pkt.triage.needsNewTicket, true);
+
+    linearNodes = [
+      {
+        id: 'issue_exact',
+        identifier: 'MEAT-909',
+        title: 'Exact stack match',
+        url: 'https://linear.app/example/issue/MEAT-909',
+        description: `Fingerprint: \`${shortFp}\``,
+        state: { name: 'Todo', type: 'unstarted' },
+      },
+    ];
+    const exactPkt = await cmdIngest('sub_prefix', { stateDir, env });
+    assert.equal(exactPkt.linear.activeTickets.length, 1);
+    assert.equal(exactPkt.linear.activeTickets[0].identifier, 'MEAT-909');
+    assert.equal(exactPkt.triage.action, 'comment_existing');
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('pre-fix builds observed while active or uploaded before completedAt do not trigger false regressions', async () => {
+  const submissions = {
+    sub_b27: {
+      createdDate: '2026-12-28T10:00:00Z',
+      uploadedDate: '2026-12-27T12:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.1 (27)',
+        dateTime: '2026-12-28 09:00:00.0000 -0500',
+        incidentId: '10000000-0000-0000-0000-000000000027',
+      }),
+    },
+    sub_b28_active: {
+      createdDate: '2026-12-29T10:00:00Z',
+      uploadedDate: '2026-12-28T12:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.1 (28)',
+        dateTime: '2026-12-29 09:00:00.0000 -0500',
+        incidentId: '10000000-0000-0000-0000-000000000028',
+      }),
+    },
+    sub_b28_post: {
+      createdDate: '2026-12-31T08:00:00Z',
+      uploadedDate: '2026-12-28T12:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.1 (28)',
+        dateTime: '2026-12-31 07:00:00.0000 -0500',
+        incidentId: '10000000-0000-0000-0000-000000000128',
+      }),
+    },
+    sub_b29_prefix: {
+      createdDate: '2026-12-31T09:00:00Z',
+      uploadedDate: '2026-12-30T10:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.1 (29)',
+        dateTime: '2026-12-31 08:30:00.0000 -0500',
+        incidentId: '10000000-0000-0000-0000-000000000029',
+      }),
+    },
+    sub_b30_postfix: {
+      createdDate: '2026-12-31T14:00:00Z',
+      uploadedDate: '2026-12-31T10:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.2 (30)',
+        dateTime: '2026-12-31 13:00:00.0000 -0500',
+        incidentId: '10000000-0000-0000-0000-000000000030',
+      }),
+    },
+  };
+  let linearNodes = [];
+
+  const server = await startMockServer((req) => {
+    const subMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)$/);
+    if (subMatch && submissions[subMatch[1]]) {
+      const id = subMatch[1];
+      const sub = submissions[id];
+      return {
+        body: {
+          data: {
+            id,
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: sub.createdDate },
+            relationships: { build: { data: { type: 'builds', id: `build_${id}` } } },
+          },
+          included: [
+            {
+              id: `build_${id}`,
+              type: 'builds',
+              attributes: { uploadedDate: sub.uploadedDate },
+            },
+          ],
+        },
+      };
+    }
+    const logMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)\/crashLog$/);
+    if (logMatch && submissions[logMatch[1]]) {
+      return { body: { data: { attributes: { logText: submissions[logMatch[1]].logText } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      return { status: 200, body: { data: { issues: { nodes: linearNodes } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const env = makeTestEnv(server.baseUrl);
+    const p1 = await cmdIngest('sub_b27', { stateDir, env });
+    assert.equal(p1.triage.action, 'create_ticket');
+    await cmdRecordTicket('sub_b27', 'MEAT-903', { stateDir, env });
+
+    linearNodes = [
+      {
+        id: 'issue_903',
+        identifier: 'MEAT-903',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-903',
+        description: `Fingerprint: ${p1.fingerprint}`,
+        state: { name: 'In Progress', type: 'started' },
+      },
+    ];
+    const p2 = await cmdIngest('sub_b28_active', { stateDir, env });
+    assert.equal(p2.triage.action, 'comment_existing');
+    assert.equal(p2.recorded.coveredBuild, '28');
+
+    linearNodes = [];
+    const p3 = await cmdIngest('sub_b28_post', { stateDir, env });
+    assert.equal(p3.triage.action, 'resolved_build');
+    assert.equal(p3.triage.isRegression, false);
+    assert.equal(p3.triage.needsNewTicket, false);
+
+    linearNodes = [
+      {
+        id: 'issue_903',
+        identifier: 'MEAT-903',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-903',
+        description: `Fingerprint: ${p1.fingerprint}`,
+        completedAt: '2026-12-30T15:00:00Z',
+        state: { name: 'Done', type: 'completed' },
+      },
+    ];
+    const p4 = await cmdIngest('sub_b29_prefix', { stateDir, env });
+    assert.equal(p4.triage.action, 'resolved_build');
+    assert.equal(p4.triage.isRegression, false);
+    assert.equal(p4.triage.needsNewTicket, false);
+    assert.equal(p4.recorded.coveredBuild, '29');
+
+    const p5 = await cmdIngest('sub_b30_postfix', { stateDir, env });
+    assert.equal(p5.triage.action, 'create_ticket');
+    assert.equal(p5.triage.isRegression, true);
+    assert.equal(p5.triage.needsNewTicket, true);
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('interrupted session before record-ticket converges cleanly without repeating sweep comments or reopening resolved build', async () => {
+  const log = makeRunningboardTextCrash({
+    versionLine: '0.2.1 (27)',
+    dateTime: '2026-12-29 22:00:00.0000 -0500',
+  });
+  let linearNodes = [];
+
+  const server = await startMockServer((req) => {
+    if (req.path === '/asc/v1/apps/999001/betaFeedbackCrashSubmissions') {
+      return {
+        body: {
+          data: [{ id: 's1', attributes: { createdDate: '2026-12-30T01:00:00Z' } }],
+          links: {},
+        },
+      };
+    }
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/s1') {
+      return {
+        body: {
+          data: {
+            id: 's1',
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T01:00:00Z' },
+          },
+        },
+      };
+    }
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/s1/crashLog') {
+      return { body: { data: { attributes: { logText: log } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      return { status: 200, body: { data: { issues: { nodes: linearNodes } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const env = makeTestEnv(server.baseUrl);
+    const first = await cmdIngest('s1', { stateDir, env });
+    assert.equal(first.triage.action, 'create_ticket');
+
+    linearNodes = [
+      {
+        id: 'issue_905',
+        identifier: 'MEAT-905',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-905',
+        description: `Fingerprint: ${first.fingerprint}`,
+        state: { name: 'In Progress', type: 'started' },
+      },
+    ];
+    const day1Sweep = await cmdSweep({ appId: '999001', stateDir, env });
+    assert.equal(day1Sweep.result.unrecordedFingerprints.length, 1);
+    const day1Replay = await cmdIngest(day1Sweep.result.unrecordedFingerprints[0].firstSubmissionId, {
+      stateDir,
+      env,
+    });
+    assert.equal(day1Replay.triage.action, 'comment_existing');
+    assert.equal(day1Replay.recorded.linearTicketId, 'MEAT-905');
+    assert.equal(day1Replay.recorded.coveredBuild, '27');
+
+    const day2Sweep = await cmdSweep({ appId: '999001', stateDir, env });
+    assert.equal(day2Sweep.result.unrecordedFingerprints.length, 0);
+
+    linearNodes = [
+      {
+        id: 'issue_905',
+        identifier: 'MEAT-905',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-905',
+        description: `Fingerprint: ${first.fingerprint}`,
+        completedAt: '2026-12-30T15:00:00Z',
+        state: { name: 'Done', type: 'completed' },
+      },
+    ];
+    const postResolveSweep = await cmdSweep({ appId: '999001', stateDir, env });
+    assert.equal(postResolveSweep.result.unrecordedFingerprints.length, 0);
+    const postResolveReplay = await cmdIngest('s1', { stateDir, env });
+    assert.equal(postResolveReplay.triage.action, 'already_ticketed');
+    assert.equal(postResolveReplay.triage.needsNewTicket, false);
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('connection failures exit non-zero and identify the failed ASC or PostHog call', async () => {
+  const closedServer = http.createServer();
+  await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+  const { port: closedPort } = closedServer.address();
+  await new Promise((resolve) => closedServer.close(resolve));
+
+  const runCliSubprocess = (args, envOverrides) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [SCRIPT_PATH, ...args], {
+        env: { ...process.env, ...envOverrides },
+      });
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        stderr += d.toString();
+      });
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+
+  const ascDownEnv = makeTestEnv(`http://127.0.0.1:${closedPort}`);
+  const ascRes = await runCliSubprocess(['fetch', 'sub_conn_err'], ascDownEnv);
+  assert.notEqual(ascRes.code, 0);
+  assert.match(ascRes.stderr, /ASC GET \/asc\/v1\/betaFeedbackCrashSubmissions\/sub_conn_err/);
+
+  const ascOnlyServer = await startMockServer((req) => {
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_ph_down') {
+      return {
+        body: {
+          data: {
+            id: 'sub_ph_down',
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T12:00:00Z' },
+          },
+        },
+      };
+    }
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_ph_down/crashLog') {
+      return { body: { data: { attributes: { logText: makeRunningboardTextCrash() } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const phDownEnv = makeTestEnv(ascOnlyServer.baseUrl, {
+      POSTHOG_CAPTURE_URL: `http://127.0.0.1:${closedPort}/posthog/i/v0/e/`,
+    });
+    const phRes = await runCliSubprocess(['ingest', 'sub_ph_down', '--state-dir', stateDir], phDownEnv);
+    assert.notEqual(phRes.code, 0);
+    assert.match(phRes.stderr, /PostHog capture POST \/posthog\/i\/v0\/e\//);
+  } finally {
+    await ascOnlyServer.close();
     fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
   }
 });
@@ -847,6 +1348,113 @@ test('parallel ingests of the same new fingerprint preserve both records and cla
   } finally {
     await server.close();
     fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+});
+
+test('parallel webhook ingests and sweep claim each new fingerprint at most once', async () => {
+  const logs = {
+    r28a: makeRunningboardTextCrash({ incidentId: '1111aaaa-2222-3333-4444-555555555555' }),
+    r28b: makeRunningboardTextCrash({ incidentId: '2222aaaa-2222-3333-4444-555555555555' }),
+    p1: makeSwiftCrash({
+      incidentId: '3333aaaa-2222-3333-4444-555555555555',
+      topSymbol: 'AlphaViewModel.load()',
+    }),
+    p2: makeSwiftCrash({
+      incidentId: '4444aaaa-2222-3333-4444-555555555555',
+      topSymbol: 'BetaViewModel.load()',
+    }),
+  };
+
+  const server = await startMockServer(async (req) => {
+    if (req.path === '/asc/v1/apps/999002/betaFeedbackCrashSubmissions') {
+      return {
+        body: {
+          data: [
+            { id: 'r28a', attributes: { createdDate: '2026-12-30T10:00:00Z' } },
+            { id: 'r28b', attributes: { createdDate: '2026-12-30T10:01:00Z' } },
+            { id: 'p1', attributes: { createdDate: '2026-12-30T10:02:00Z' } },
+            { id: 'p2', attributes: { createdDate: '2026-12-30T10:03:00Z' } },
+          ],
+          links: {},
+        },
+      };
+    }
+    const subMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)$/);
+    if (subMatch && logs[subMatch[1]]) {
+      return {
+        body: {
+          data: {
+            id: subMatch[1],
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: '2026-12-30T10:00:00Z' },
+          },
+        },
+      };
+    }
+    const logMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)\/crashLog$/);
+    if (logMatch && logs[logMatch[1]]) {
+      return { body: { data: { attributes: { logText: logs[logMatch[1]] } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      return { status: 200, body: { data: { issues: { nodes: [] } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const childEnv = { ...process.env, ...makeTestEnv(server.baseUrl) };
+  try {
+    for (let round = 0; round < 3; round += 1) {
+      const stateDir = makeTempStateDir();
+      try {
+        const [ingA, ingB, sweepRes] = await Promise.all([
+          execFileAsync(process.execPath, [SCRIPT_PATH, 'ingest', 'r28a', '--state-dir', stateDir], {
+            env: childEnv,
+          }),
+          execFileAsync(process.execPath, [SCRIPT_PATH, 'ingest', 'r28b', '--state-dir', stateDir], {
+            env: childEnv,
+          }),
+          execFileAsync(
+            process.execPath,
+            [SCRIPT_PATH, 'sweep', '--app-id', '999002', '--state-dir', stateDir],
+            { env: childEnv },
+          ),
+        ]);
+
+        const pktA = JSON.parse(ingA.stdout);
+        const pktB = JSON.parse(ingB.stdout);
+        const sweepOut = JSON.parse(sweepRes.stdout);
+
+        for (const pkt of sweepOut.ingested) {
+          assert.equal(pkt.alreadyIngested, false, 'sweep.ingested must not include replays');
+        }
+
+        const allPackets = [pktA, pktB, ...sweepOut.ingested];
+        const claimsByFp = new Map();
+        for (const pkt of allPackets) {
+          if (pkt.triage.needsNewTicket) {
+            claimsByFp.set(pkt.fingerprint, (claimsByFp.get(pkt.fingerprint) || 0) + 1);
+          }
+        }
+        assert.equal(
+          claimsByFp.get('ios-crash:MeatboxiOS:termination:RUNNINGBOARD 0xdead10cc'),
+          1,
+          'RUNNINGBOARD 0xdead10cc must be claimed exactly once across parallel ingests and sweep',
+        );
+        for (const [fp, count] of claimsByFp.entries()) {
+          assert.equal(count, 1, `Fingerprint ${fp} must be claimed at most once`);
+        }
+
+        const saved = JSON.parse(fs.readFileSync(path.join(stateDir, 'state.json'), 'utf8'));
+        assert.deepEqual(Object.keys(saved.submissions).sort(), ['p1', 'p2', 'r28a', 'r28b']);
+      } finally {
+        fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await server.close();
   }
 });
 

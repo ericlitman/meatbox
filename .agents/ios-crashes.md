@@ -14,8 +14,10 @@ runs full-autopilot triage and repair via `/run-these`.
 - **No tester email:** Never copy, log, or forward tester `email` fields to PostHog, Linear,
   Meatbox cards, or local crash state.
 - **Exact-fingerprint dedupe:** Every crash ticket filed by this workflow MUST include the exact
-  `$exception_fingerprint` string verbatim in the issue body. Match active `MEAT` tickets on that
-  exact string only — never on broad text such as a crash code or signal name.
+  `$exception_fingerprint` string verbatim in backticks or on its own `Fingerprint: <fingerprint>`
+  line in the issue body. Match active `MEAT` tickets on that exact string only — never on
+  substrings or broad text such as a crash code or signal name. Tickets in closed states
+  (`completed`, `canceled`, or `duplicate`) do not count as active.
 
 ## CLI reference (`scripts/ios-crashes.mjs`)
 
@@ -59,15 +61,22 @@ ingested packets or `unrecordedFingerprints`:
      there is no duplicate. Stop and report the Linear API failure so the next sweep or retry can
      safely dedupe.
    - **`triage.action === "comment_existing"`:** An active `MEAT` ticket already contains the exact
-     `$exception_fingerprint`. Add a comment on that ticket with the new occurrence's timestamp,
-     app version and build, OS version, device model, submission ID, and PostHog link, then stop.
+     `$exception_fingerprint`. `ingest` automatically links the active ticket in local state and
+     advances `coveredBuild` for builds observed while the ticket is active. When
+     `alreadyIngested === false` (a newly ingested occurrence), add a comment on that ticket with
+     the new occurrence's timestamp, app version and build, OS version, device model, submission
+     ID, and PostHog link; on a replay (`alreadyIngested === true`), skip re-commenting the same
+     occurrence. If `recorded.linearTicketId` is still null or missing `posthogIssueId`, run
+     `record-ticket <submissionId> <activeTicketId> [--posthog-issue-id <id>]`, then stop.
    - **`triage.action === "triage_in_progress"`:** A concurrent webhook or sweep run already
      claimed this new fingerprint. Stop without filing a second ticket.
-   - **`triage.action === "resolved_build"` or `"already_ticketed"`:** A previously recorded ticket
-     already covers this build (or an older build). Do not file a new ticket; stop.
+   - **`triage.action === "resolved_build"` or `"already_ticketed"`:** A previously recorded or
+     resolved ticket already covers this build (either its build number is at or below
+     `coveredBuild`, or its ASC build `uploadedDate` / crash timestamp predates the ticket's
+     Linear `completedAt`). Do not file a new ticket; stop.
    - **`triage.action === "create_ticket"` (`triage.needsNewTicket === true`):** Either this is a
-     new crash class or a regression on a build newer than the previously resolved ticket's
-     `coveredBuild` (`triage.isRegression === true`). Proceed to step 3.
+     new crash class or a post-fix regression on a build newer than `coveredBuild` and uploaded
+     after the resolved ticket's `completedAt` (`triage.isRegression === true`). Proceed to step 3.
 3. **Diagnose on `origin/main`:**
    - Read the parsed stack trace, saved raw crash log at `rawLogPath`, and crash metadata.
    - Inspect the relevant source files on `origin/main` to identify the root cause.

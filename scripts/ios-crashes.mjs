@@ -731,9 +731,97 @@ function createAscJwt(env = process.env) {
   return `${signingInput}.${signature}`;
 }
 
+function safeUrlPathname(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return String(url).split('?')[0];
+  }
+}
+
+function formatNetworkError(err, env) {
+  const cause = err?.cause?.code || err?.cause?.message;
+  const detail = cause ? `${err.message} (${cause})` : err?.message || String(err);
+  return redactSecrets(detail, env);
+}
+
+// PostHog Cymbal hashes client $exception_fingerprint values over 64 UTF-8 bytes with SHA-512.
+export function toPostHogStoredFingerprint(fingerprint) {
+  if (Buffer.byteLength(fingerprint, 'utf8') > 64) {
+    return crypto.createHash('sha512').update(fingerprint, 'utf8').digest('hex');
+  }
+  return fingerprint.replace(/\u0000/g, '\uFFFD');
+}
+
+const PAIRED_FINGERPRINT_DELIMITERS = {
+  '`': '`',
+  '"': '"',
+  "'": "'",
+  '(': ')',
+  '[': ']',
+  '*': '*',
+};
+
+const CLOSED_LINEAR_STATE_TYPES = new Set(['completed', 'canceled', 'duplicate']);
+
+export function descriptionContainsExactFingerprint(description, fingerprint) {
+  if (typeof description !== 'string' || !fingerprint) {
+    return false;
+  }
+  let fromIndex = 0;
+  while (fromIndex <= description.length - fingerprint.length) {
+    const idx = description.indexOf(fingerprint, fromIndex);
+    if (idx === -1) {
+      return false;
+    }
+    const before = idx === 0 ? '' : description[idx - 1];
+    const rest = description.slice(idx + fingerprint.length);
+    const closing = PAIRED_FINGERPRINT_DELIMITERS[before];
+    if (closing) {
+      if (rest.startsWith(closing)) {
+        return true;
+      }
+    } else if (idx === 0 || /[\s:|]/.test(before)) {
+      if (/^[ \t]*(?:\r?\n|$|\|)/.test(rest)) {
+        return true;
+      }
+    }
+    fromIndex = idx + 1;
+  }
+  return false;
+}
+
+function maxBuildVersion(a, b) {
+  if (!a) {
+    return b ?? null;
+  }
+  if (!b) {
+    return a;
+  }
+  return compareBuildVersions(a, b) >= 0 ? a : b;
+}
+
+function pickLatestResolvedTicket(resolvedTickets, preferredIdentifier) {
+  if (!Array.isArray(resolvedTickets) || resolvedTickets.length === 0) {
+    return null;
+  }
+  if (preferredIdentifier) {
+    const exact = resolvedTickets.find((t) => t.identifier === preferredIdentifier);
+    if (exact) {
+      return exact;
+    }
+  }
+  return [...resolvedTickets].sort((a, b) => {
+    const timeA = Date.parse(a.completedAt || '') || 0;
+    const timeB = Date.parse(b.completedAt || '') || 0;
+    return timeB - timeA;
+  })[0];
+}
+
 async function ascRequest(urlOrPath, { method = 'GET', body, env = process.env, fetchImpl = fetch } = {}) {
   const baseUrl = (env.ASC_API_BASE_URL || DEFAULT_ASC_API_BASE_URL).replace(/\/$/, '');
   const url = /^https?:\/\//.test(urlOrPath) ? urlOrPath : `${baseUrl}${urlOrPath}`;
+  const targetPath = safeUrlPathname(url);
   const jwt = createAscJwt(env);
   const headers = {
     Authorization: `Bearer ${jwt}`,
@@ -744,11 +832,19 @@ async function ascRequest(urlOrPath, { method = 'GET', body, env = process.env, 
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  const response = await fetchImpl(url, init);
-  const text = await response.text();
+  let response;
+  let text;
+  try {
+    response = await fetchImpl(url, init);
+    text = await response.text();
+  } catch (err) {
+    throw new Error(`ASC ${method} ${targetPath} failed: ${formatNetworkError(err, env)}`, {
+      cause: err,
+    });
+  }
   if (!response.ok) {
     const safeBody = redactSecrets(text.slice(0, 300), env);
-    throw new Error(`ASC ${method} ${new URL(url).pathname} failed with HTTP ${response.status}: ${safeBody}`);
+    throw new Error(`ASC ${method} ${targetPath} failed with HTTP ${response.status}: ${safeBody}`);
   }
   return text ? JSON.parse(text) : {};
 }
@@ -766,6 +862,7 @@ async function fetchSubmissionAndLog(submissionId, { env = process.env, fetchImp
     ? submissionDoc.included.find((item) => item.type === 'builds' && (!buildId || item.id === buildId))
     : undefined;
   const buildVersion = includedBuild?.attributes?.version ?? null;
+  const buildUploadedAt = includedBuild?.attributes?.uploadedDate ?? null;
   const rawLog = crashLogDoc.data?.attributes?.logText ?? '';
   if (!rawLog) {
     throw new Error(`ASC crashLog for submission ${submissionId} returned empty logText`);
@@ -782,6 +879,7 @@ async function fetchSubmissionAndLog(submissionId, { env = process.env, fetchImp
     submissionId: submissionDoc.data?.id || submissionId,
     submittedAt: attributes.createdDate ?? null,
     testerComment: attributes.comment ?? null,
+    buildUploadedAt,
     rawLog,
     parsed,
   };
@@ -789,34 +887,27 @@ async function fetchSubmissionAndLog(submissionId, { env = process.env, fetchImp
 
 async function postExceptionToPostHog(payload, { env = process.env, fetchImpl = fetch } = {}) {
   const captureUrl = env.POSTHOG_CAPTURE_URL || DEFAULT_POSTHOG_CAPTURE_URL;
-  const response = await fetchImpl(captureUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const text = await response.text();
+  const targetPath = safeUrlPathname(captureUrl);
+  let response;
+  let text;
+  try {
+    response = await fetchImpl(captureUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    text = await response.text();
+  } catch (err) {
+    throw new Error(
+      `PostHog capture POST ${targetPath} failed: ${formatNetworkError(err, env)}`,
+      { cause: err },
+    );
+  }
   if (!response.ok) {
     throw new Error(
-      `PostHog capture POST ${new URL(captureUrl).pathname} failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 300), env)}`,
+      `PostHog capture POST ${targetPath} failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 300), env)}`,
     );
   }
-}
-
-function issueMatchesFingerprint(issue, fingerprint) {
-  if (!issue || typeof issue !== 'object') {
-    return false;
-  }
-  if (issue.fingerprint === fingerprint) {
-    return true;
-  }
-  if (Array.isArray(issue.fingerprints)) {
-    return issue.fingerprints.some(
-      (entry) =>
-        entry === fingerprint ||
-        (entry && typeof entry === 'object' && entry.fingerprint === fingerprint),
-    );
-  }
-  return false;
 }
 
 async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = fetch } = {}) {
@@ -833,7 +924,9 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
       lookupStatus: 'skipped_no_api_key',
     };
   }
-  const url = `${apiBase}/api/projects/${encodeURIComponent(projectId)}/error_tracking/issues/?search=${encodeURIComponent(fingerprint)}`;
+  const storedFingerprint = toPostHogStoredFingerprint(fingerprint);
+  const url = `${apiBase}/api/projects/${encodeURIComponent(projectId)}/error_tracking/fingerprints/resolve/?fingerprint=${encodeURIComponent(storedFingerprint)}`;
+  const targetPath = safeUrlPathname(url);
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
@@ -842,6 +935,15 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
         Accept: 'application/json',
       },
     });
+    if (response.status === 404) {
+      return {
+        projectId,
+        issueId: null,
+        issueUrl: null,
+        errorTrackingUrl,
+        lookupStatus: 'not_found_yet',
+      };
+    }
     if (!response.ok) {
       return {
         projectId,
@@ -849,13 +951,12 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
         issueUrl: null,
         errorTrackingUrl,
         lookupStatus: 'error',
-        lookupError: `PostHog issue lookup returned HTTP ${response.status}`,
+        lookupError: `PostHog fingerprint lookup GET ${targetPath} returned HTTP ${response.status}`,
       };
     }
     const data = await response.json();
-    const results = Array.isArray(data.results) ? data.results : [];
-    const matched = results.find((issue) => issueMatchesFingerprint(issue, fingerprint));
-    if (!matched || !matched.id) {
+    const issueId = data?.issue_id ? String(data.issue_id) : null;
+    if (!issueId) {
       return {
         projectId,
         issueId: null,
@@ -866,8 +967,8 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
     }
     return {
       projectId,
-      issueId: String(matched.id),
-      issueUrl: `${errorTrackingUrl}/${matched.id}`,
+      issueId,
+      issueUrl: `${errorTrackingUrl}/${issueId}`,
       errorTrackingUrl,
       lookupStatus: 'resolved',
     };
@@ -878,7 +979,7 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
       issueUrl: null,
       errorTrackingUrl,
       lookupStatus: 'error',
-      lookupError: redactSecrets(err.message, env),
+      lookupError: `PostHog fingerprint lookup GET ${targetPath} failed: ${formatNetworkError(err, env)}`,
     };
   }
 }
@@ -889,15 +990,17 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
     return {
       status: 'unknown',
       activeTickets: [],
+      resolvedTickets: [],
       error: 'LINEAR_API_KEY is not set',
     };
   }
   const linearUrl = env.LINEAR_API_URL || DEFAULT_LINEAR_API_URL;
+  const targetPath = safeUrlPathname(linearUrl);
   const query = `query FindCrashTickets($fingerprint: String!) {
     issues(
       filter: {
         team: { key: { eq: "MEAT" } }
-        state: { type: { nin: ["completed", "canceled"] } }
+        state: { type: { nin: ["canceled", "duplicate"] } }
         description: { contains: $fingerprint }
       }
       first: 50
@@ -908,6 +1011,7 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
         title
         url
         description
+        completedAt
         state {
           name
           type
@@ -930,7 +1034,8 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
       return {
         status: 'unknown',
         activeTickets: [],
-        error: `Linear GraphQL failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 200), env)}`,
+        resolvedTickets: [],
+        error: `Linear GraphQL POST ${targetPath} failed with HTTP ${response.status}: ${redactSecrets(text.slice(0, 200), env)}`,
       };
     }
     const payload = JSON.parse(text);
@@ -938,6 +1043,7 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
       return {
         status: 'unknown',
         activeTickets: [],
+        resolvedTickets: [],
         error: redactSecrets(payload.errors.map((e) => e.message).join('; '), env),
       };
     }
@@ -946,30 +1052,43 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
       return {
         status: 'unknown',
         activeTickets: [],
+        resolvedTickets: [],
         error: 'Linear GraphQL returned unexpected payload shape',
       };
     }
-    const activeTickets = nodes
-      .filter((node) => {
-        const stateType = node.state?.type;
-        const isActive = stateType !== 'completed' && stateType !== 'canceled';
-        const exactMatch =
-          typeof node.description === 'string' && node.description.includes(fingerprint);
-        return isActive && exactMatch;
-      })
-      .map((node) => ({
+    const activeTickets = [];
+    const resolvedTickets = [];
+    for (const node of nodes) {
+      if (!descriptionContainsExactFingerprint(node.description, fingerprint)) {
+        continue;
+      }
+      const stateType = node.state?.type;
+      if (stateType === 'canceled' || stateType === 'duplicate') {
+        continue;
+      }
+      const ticketSummary = {
         id: node.id,
         identifier: node.identifier,
         title: node.title,
         url: node.url ?? null,
         state: node.state?.name ?? null,
-      }));
-    return { status: 'ok', activeTickets, error: null };
+      };
+      if (stateType === 'completed') {
+        resolvedTickets.push({
+          ...ticketSummary,
+          completedAt: node.completedAt ?? null,
+        });
+      } else if (!CLOSED_LINEAR_STATE_TYPES.has(stateType)) {
+        activeTickets.push(ticketSummary);
+      }
+    }
+    return { status: 'ok', activeTickets, resolvedTickets, error: null };
   } catch (err) {
     return {
       status: 'unknown',
       activeTickets: [],
-      error: redactSecrets(err.message, env),
+      resolvedTickets: [],
+      error: `Linear GraphQL POST ${targetPath} failed: ${formatNetworkError(err, env)}`,
     };
   }
 }
@@ -1097,13 +1216,14 @@ function safeLogFilename(submissionId) {
   return `${sanitized}.crash`;
 }
 
-function buildCrashSummary(parsed, submittedAt, testerComment) {
+function buildCrashSummary(parsed, submittedAt, testerComment, buildUploadedAt = null) {
   return {
     incidentId: parsed.incidentId ?? null,
     process: parsed.process ?? null,
     bundleId: parsed.bundleId ?? null,
     appVersion: parsed.appVersion ?? null,
     appBuild: parsed.appBuild ?? null,
+    buildUploadedAt: buildUploadedAt ?? null,
     osVersion: parsed.osVersion ?? null,
     deviceModel: parsed.deviceModel ?? null,
     exceptionType: parsed.exceptionType ?? null,
@@ -1151,14 +1271,30 @@ function buildTriagePacket({
   };
 }
 
+function crashPredatesTimestamp(crash, timestampIso) {
+  const cutoffMs = timestampIso ? Date.parse(timestampIso) : Number.NaN;
+  if (!Number.isFinite(cutoffMs)) {
+    return false;
+  }
+  const uploadedMs = crash?.buildUploadedAt ? Date.parse(crash.buildUploadedAt) : Number.NaN;
+  const crashedMs = crash?.crashedAt ? Date.parse(crash.crashedAt) : Number.NaN;
+  return (
+    (Number.isFinite(uploadedMs) && uploadedMs <= cutoffMs) ||
+    (Number.isFinite(crashedMs) && crashedMs <= cutoffMs)
+  );
+}
+
 function resolveTriageDecision({
   submissionId,
-  crashBuild,
+  crash,
   linear,
   fpRecord,
+  submissions = {},
   isReplay,
   wasRaceDuplicate,
 }) {
+  const crashBuild = crash?.appBuild ?? null;
+
   if (linear.status !== 'ok') {
     return {
       action: 'linear_check_failed',
@@ -1170,6 +1306,20 @@ function resolveTriageDecision({
   }
 
   if (linear.activeTickets.length > 0) {
+    const activeTicket =
+      linear.activeTickets.find((t) => t.identifier === fpRecord.linearTicketId) ||
+      linear.activeTickets[0];
+    if (fpRecord.linearTicketId !== activeTicket.identifier) {
+      fpRecord.linearTicketId = activeTicket.identifier;
+      fpRecord.regressionClaimedBy = null;
+      fpRecord.regressionClaimedAt = null;
+    }
+    fpRecord.resolvedAt = null;
+    fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, crashBuild);
+    for (const seenId of fpRecord.submissionIds || []) {
+      const seenBuild = submissions[seenId]?.crash?.appBuild ?? null;
+      fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, seenBuild);
+    }
     return {
       action: 'comment_existing',
       needsNewTicket: false,
@@ -1179,12 +1329,40 @@ function resolveTriageDecision({
     };
   }
 
+  const matchedResolved = pickLatestResolvedTicket(linear.resolvedTickets, fpRecord.linearTicketId);
+  if (matchedResolved) {
+    if (!fpRecord.linearTicketId) {
+      fpRecord.linearTicketId = matchedResolved.identifier;
+      for (const seenId of fpRecord.submissionIds || []) {
+        if (!isReplay && seenId === submissionId) {
+          continue;
+        }
+        const seenCrash = submissions[seenId]?.crash;
+        if (!matchedResolved.completedAt || crashPredatesTimestamp(seenCrash, matchedResolved.completedAt)) {
+          fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, seenCrash?.appBuild ?? null);
+        }
+      }
+      if (!fpRecord.coveredBuild) {
+        const firstCrash = submissions[fpRecord.firstSubmissionId]?.crash;
+        fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, firstCrash?.appBuild ?? null);
+      }
+    }
+    if (matchedResolved.completedAt && fpRecord.linearTicketId === matchedResolved.identifier) {
+      fpRecord.resolvedAt = matchedResolved.completedAt;
+    }
+  }
+
   if (fpRecord.linearTicketId) {
-    const isRegression =
+    const predatesFix = crashPredatesTimestamp(crash, fpRecord.resolvedAt);
+    const isNewerBuild =
       Boolean(crashBuild) &&
       Boolean(fpRecord.coveredBuild) &&
       compareBuildVersions(crashBuild, fpRecord.coveredBuild) > 0;
+    const isRegression = isNewerBuild && !predatesFix;
     if (!isRegression) {
+      if (predatesFix && crashBuild) {
+        fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, crashBuild);
+      }
       return {
         action: isReplay ? 'already_ticketed' : 'resolved_build',
         needsNewTicket: false,
@@ -1194,6 +1372,21 @@ function resolveTriageDecision({
       };
     }
     if (fpRecord.regressionClaimedBy && fpRecord.regressionClaimedBy !== submissionId) {
+      return {
+        action: 'triage_in_progress',
+        needsNewTicket: false,
+        claimed: false,
+        claimedBy: fpRecord.regressionClaimedBy,
+        isRegression: true,
+      };
+    }
+    if (
+      isReplay &&
+      fpRecord.regressionClaimedBy === submissionId &&
+      fpRecord.regressionClaimedPid &&
+      fpRecord.regressionClaimedPid !== process.pid &&
+      isPidAlive(fpRecord.regressionClaimedPid)
+    ) {
       return {
         action: 'triage_in_progress',
         needsNewTicket: false,
@@ -1213,6 +1406,7 @@ function resolveTriageDecision({
     }
     fpRecord.regressionClaimedBy = submissionId;
     fpRecord.regressionClaimedAt = fpRecord.regressionClaimedAt || new Date().toISOString();
+    fpRecord.regressionClaimedPid = process.pid;
     return {
       action: 'create_ticket',
       needsNewTicket: true,
@@ -1235,6 +1429,7 @@ function resolveTriageDecision({
   if (!fpRecord.triageClaimedBy) {
     fpRecord.triageClaimedBy = submissionId;
     fpRecord.triageClaimedAt = new Date().toISOString();
+    fpRecord.triageClaimedPid = process.pid;
     return {
       action: 'create_ticket',
       needsNewTicket: true,
@@ -1245,6 +1440,20 @@ function resolveTriageDecision({
   }
 
   if (isReplay && fpRecord.triageClaimedBy === submissionId) {
+    if (
+      fpRecord.triageClaimedPid &&
+      fpRecord.triageClaimedPid !== process.pid &&
+      isPidAlive(fpRecord.triageClaimedPid)
+    ) {
+      return {
+        action: 'triage_in_progress',
+        needsNewTicket: false,
+        claimed: false,
+        claimedBy: fpRecord.triageClaimedBy,
+        isRegression: false,
+      };
+    }
+    fpRecord.triageClaimedPid = process.pid;
     return {
       action: 'create_ticket',
       needsNewTicket: true,
@@ -1290,7 +1499,12 @@ export async function cmdFetch(submissionId, { env = process.env, fetchImpl = fe
 
 export async function cmdIngest(
   submissionId,
-  { stateDir = defaultStateDir(), env = process.env, fetchImpl = fetch } = {},
+  {
+    stateDir = defaultStateDir(),
+    env = process.env,
+    fetchImpl = fetch,
+    skipIfIngested = false,
+  } = {},
 ) {
   const statePath = path.join(stateDir, 'state.json');
   const existingSnapshot = fs.existsSync(statePath)
@@ -1308,6 +1522,9 @@ export async function cmdIngest(
     : null;
 
   if (existingSnapshot) {
+    if (skipIfIngested) {
+      return null;
+    }
     const { submission } = existingSnapshot;
     const linear = await lookupActiveLinearTickets(submission.fingerprint, { env, fetchImpl });
     const apiBase = (env.POSTHOG_API_BASE_URL || DEFAULT_POSTHOG_API_BASE_URL).replace(/\/$/, '');
@@ -1323,9 +1540,10 @@ export async function cmdIngest(
       };
       const triage = resolveTriageDecision({
         submissionId,
-        crashBuild: sub.crash?.appBuild ?? null,
+        crash: sub.crash,
         linear,
         fpRecord,
+        submissions: state.submissions,
         isReplay: true,
         wasRaceDuplicate: false,
       });
@@ -1379,7 +1597,12 @@ export async function cmdIngest(
     lookupActiveLinearTickets(fingerprint, { env, fetchImpl }),
   ]);
 
-  const crash = buildCrashSummary(fetched.parsed, fetched.submittedAt, fetched.testerComment);
+  const crash = buildCrashSummary(
+    fetched.parsed,
+    fetched.submittedAt,
+    fetched.testerComment,
+    fetched.buildUploadedAt,
+  );
   const logsDir = path.join(stateDir, 'logs');
   const rawLogPath = path.join(logsDir, safeLogFilename(fetched.submissionId));
   const nowIso = new Date().toISOString();
@@ -1421,6 +1644,7 @@ export async function cmdIngest(
       posthogIssueUrl: null,
       runId: null,
       coveredBuild: null,
+      resolvedAt: null,
       triageClaimedBy: null,
       triageClaimedAt: null,
     };
@@ -1435,9 +1659,10 @@ export async function cmdIngest(
 
     const triage = resolveTriageDecision({
       submissionId: fetched.submissionId,
-      crashBuild: crash.appBuild,
+      crash,
       linear,
       fpRecord,
+      submissions: state.submissions,
       isReplay: false,
       wasRaceDuplicate,
     });
@@ -1514,8 +1739,15 @@ export async function cmdSweep({
 
   for (const item of batch) {
     try {
-      const packet = await cmdIngest(item.id, { stateDir, env, fetchImpl });
-      ingested.push(packet);
+      const packet = await cmdIngest(item.id, {
+        stateDir,
+        env,
+        fetchImpl,
+        skipIfIngested: true,
+      });
+      if (packet && !packet.alreadyIngested) {
+        ingested.push(packet);
+      }
     } catch (err) {
       errors.push({
         submissionId: item.id,
@@ -1548,7 +1780,7 @@ export async function cmdSweep({
       appId: resolvedAppId,
       totalListed: allItems.length,
       unseenCount: unseen.length,
-      attemptedCount: batch.length,
+      attemptedCount: ingested.length + errors.length,
       ingested,
       errors,
       unrecordedFingerprints,
@@ -1581,14 +1813,12 @@ export async function cmdRecordTicket(
 
     const subBuild = sub.crash?.appBuild ?? null;
     if (fpRecord.linearTicketId && fpRecord.linearTicketId !== linearId) {
-      fpRecord.coveredBuild = subBuild ?? fpRecord.coveredBuild ?? null;
+      fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, subBuild);
+      fpRecord.resolvedAt = null;
       fpRecord.regressionClaimedBy = null;
       fpRecord.regressionClaimedAt = null;
     } else if (subBuild) {
-      fpRecord.coveredBuild =
-        !fpRecord.coveredBuild || compareBuildVersions(subBuild, fpRecord.coveredBuild) > 0
-          ? subBuild
-          : fpRecord.coveredBuild;
+      fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, subBuild);
     }
 
     fpRecord.linearTicketId = linearId;
