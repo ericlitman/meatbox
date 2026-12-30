@@ -1230,6 +1230,199 @@ test('interrupted session before record-ticket converges cleanly without repeati
   }
 });
 
+test('sweep surfaces claimed-but-unrecorded regressions and Linear-failed regressions for resume', async () => {
+  const submissions = {
+    b27: {
+      createdDate: '2026-12-28T10:00:00Z',
+      uploadedDate: '2026-12-27T12:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.1 (27)',
+        dateTime: '2026-12-28 09:00:00.0000 -0500',
+        incidentId: '50000000-0000-0000-0000-000000000027',
+      }),
+    },
+    b29: {
+      createdDate: '2026-12-31T12:00:00Z',
+      uploadedDate: '2026-12-31T10:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.2 (29)',
+        dateTime: '2026-12-31 11:00:00.0000 -0500',
+        incidentId: '50000000-0000-0000-0000-000000000029',
+      }),
+    },
+    b30: {
+      createdDate: '2026-12-31T14:00:00Z',
+      uploadedDate: '2026-12-31T13:00:00Z',
+      logText: makeRunningboardTextCrash({
+        versionLine: '0.2.2 (30)',
+        dateTime: '2026-12-31 13:30:00.0000 -0500',
+        incidentId: '50000000-0000-0000-0000-000000000030',
+      }),
+    },
+  };
+
+  let listedIds = ['b27', 'b29'];
+  let linearDown = false;
+  let linearNodes = [];
+
+  const server = await startMockServer((req) => {
+    if (req.path === '/asc/v1/apps/999004/betaFeedbackCrashSubmissions') {
+      return {
+        body: {
+          data: listedIds.map((id) => ({
+            id,
+            attributes: { createdDate: submissions[id].createdDate },
+          })),
+          links: {},
+        },
+      };
+    }
+    const subMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)$/);
+    if (subMatch && submissions[subMatch[1]]) {
+      const id = subMatch[1];
+      return {
+        body: {
+          data: {
+            id,
+            type: 'betaFeedbackCrashSubmissions',
+            attributes: { createdDate: submissions[id].createdDate },
+            relationships: { build: { data: { type: 'builds', id: `build_${id}` } } },
+          },
+          included: [
+            {
+              id: `build_${id}`,
+              type: 'builds',
+              attributes: { uploadedDate: submissions[id].uploadedDate },
+            },
+          ],
+        },
+      };
+    }
+    const logMatch = req.path.match(/^\/asc\/v1\/betaFeedbackCrashSubmissions\/([^/]+)\/crashLog$/);
+    if (logMatch && submissions[logMatch[1]]) {
+      return { body: { data: { attributes: { logText: submissions[logMatch[1]].logText } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/' && req.method === 'POST') {
+      return { status: 200, body: { status: 1 } };
+    }
+    if (req.path === '/linear/graphql' && req.method === 'POST') {
+      if (linearDown) {
+        return { status: 503, body: { error: 'linear unavailable' } };
+      }
+      return { status: 200, body: { data: { issues: { nodes: linearNodes } } } };
+    }
+    return { status: 404, body: {} };
+  });
+
+  const env = makeTestEnv(server.baseUrl);
+  const stateDirClaimed = makeTempStateDir();
+  const stateDirLinearDown = makeTempStateDir();
+  try {
+    const first = await cmdIngest('b27', { stateDir: stateDirClaimed, env });
+    assert.equal(first.triage.action, 'create_ticket');
+    await cmdRecordTicket('b27', 'MEAT-903', { stateDir: stateDirClaimed, env });
+
+    linearNodes = [
+      {
+        id: 'issue_903',
+        identifier: 'MEAT-903',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-903',
+        description: `Fingerprint: ${first.fingerprint}`,
+        completedAt: '2026-12-30T15:00:00Z',
+        state: { name: 'Done', type: 'completed' },
+      },
+    ];
+
+    const regClaim = await cmdIngest('b29', { stateDir: stateDirClaimed, env });
+    assert.equal(regClaim.triage.action, 'create_ticket');
+    assert.equal(regClaim.triage.isRegression, true);
+    assert.equal(regClaim.triage.needsNewTicket, true);
+
+    const sweepClaimed = await cmdSweep({ appId: '999004', stateDir: stateDirClaimed, env });
+    assert.equal(sweepClaimed.result.ingested.length, 0);
+    assert.equal(sweepClaimed.result.unrecordedFingerprints.length, 1);
+    const entry = sweepClaimed.result.unrecordedFingerprints[0];
+    assert.equal(entry.isRegression, true);
+    assert.equal(entry.replaySubmissionId, 'b29');
+    assert.equal(entry.regressionClaimedBy, 'b29');
+    assert.ok(entry.regressionClaimedAt);
+    assert.equal(entry.linearTicketId, 'MEAT-903');
+
+    const replayClaimed = await cmdIngest(entry.replaySubmissionId, {
+      stateDir: stateDirClaimed,
+      env,
+    });
+    assert.equal(replayClaimed.alreadyIngested, true);
+    assert.equal(replayClaimed.triage.action, 'triage_in_progress');
+    assert.equal(replayClaimed.triage.needsNewTicket, false);
+    assert.equal(replayClaimed.triage.isRegression, true);
+    assert.equal(replayClaimed.triage.claimedBy, 'b29');
+    assert.equal(replayClaimed.recorded.linearTicketId, 'MEAT-903');
+
+    const laterBuild = await cmdIngest('b30', { stateDir: stateDirClaimed, env });
+    assert.equal(laterBuild.triage.action, 'triage_in_progress');
+    assert.equal(laterBuild.triage.isRegression, true);
+    assert.equal(laterBuild.triage.claimedBy, 'b29');
+
+    await cmdRecordTicket('b29', 'MEAT-920', { stateDir: stateDirClaimed, env });
+    const sweepAfterRecord = await cmdSweep({ appId: '999004', stateDir: stateDirClaimed, env });
+    assert.equal(sweepAfterRecord.result.unrecordedFingerprints.length, 0);
+
+    linearNodes = [];
+    const first2 = await cmdIngest('b27', { stateDir: stateDirLinearDown, env });
+    await cmdRecordTicket('b27', 'MEAT-903', { stateDir: stateDirLinearDown, env });
+    linearNodes = [
+      {
+        id: 'issue_903',
+        identifier: 'MEAT-903',
+        title: 'Fix 0xdead10cc',
+        url: 'https://linear.app/example/issue/MEAT-903',
+        description: `Fingerprint: ${first2.fingerprint}`,
+        completedAt: '2026-12-30T15:00:00Z',
+        state: { name: 'Done', type: 'completed' },
+      },
+    ];
+
+    linearDown = true;
+    const failedReg = await cmdIngest('b29', { stateDir: stateDirLinearDown, env });
+    assert.equal(failedReg.triage.action, 'linear_check_failed');
+    assert.equal(failedReg.triage.needsNewTicket, false);
+    assert.equal(failedReg.recorded.linearTicketId, 'MEAT-903');
+
+    linearDown = false;
+    const sweepAfterRecovery = await cmdSweep({
+      appId: '999004',
+      stateDir: stateDirLinearDown,
+      env,
+    });
+    assert.equal(sweepAfterRecovery.result.ingested.length, 0);
+    assert.equal(sweepAfterRecovery.result.unrecordedFingerprints.length, 1);
+    const pendingEntry = sweepAfterRecovery.result.unrecordedFingerprints[0];
+    assert.equal(pendingEntry.isRegression, true);
+    assert.equal(pendingEntry.replaySubmissionId, 'b29');
+    assert.equal(pendingEntry.pendingRegressionSubmissionId, 'b29');
+    assert.equal(pendingEntry.regressionClaimedBy, null);
+
+    const retriedReg = await cmdIngest(pendingEntry.replaySubmissionId, {
+      stateDir: stateDirLinearDown,
+      env,
+    });
+    assert.equal(retriedReg.alreadyIngested, true);
+    assert.equal(retriedReg.triage.action, 'create_ticket');
+    assert.equal(retriedReg.triage.needsNewTicket, true);
+    assert.equal(retriedReg.triage.isRegression, true);
+
+    await cmdRecordTicket('b29', 'MEAT-921', { stateDir: stateDirLinearDown, env });
+    const finalSweep = await cmdSweep({ appId: '999004', stateDir: stateDirLinearDown, env });
+    assert.equal(finalSweep.result.unrecordedFingerprints.length, 0);
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDirClaimed), { recursive: true, force: true });
+    fs.rmSync(path.dirname(stateDirLinearDown), { recursive: true, force: true });
+  }
+});
+
 test('connection failures exit non-zero and identify the failed ASC or PostHog call', async () => {
   const closedServer = http.createServer();
   await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));

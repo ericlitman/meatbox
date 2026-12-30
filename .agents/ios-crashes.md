@@ -54,9 +54,11 @@ ingested packets or `unrecordedFingerprints`:
      `secrets-run meatbox <secrets-env> -- node scripts/ios-crashes.mjs ingest <submissionId>`
    - Daily sweep run:
      `secrets-run meatbox <secrets-env> -- node scripts/ios-crashes.mjs sweep`
-   - For any entry in `unrecordedFingerprints`, skip it if a live webhook triage session is
-     already active for `triageClaimedBy`; otherwise replay `ingest <firstSubmissionId>` to obtain
-     the full triage packet without re-posting to PostHog.
+   - For any entry in `unrecordedFingerprints` (unticketed new fingerprints, claimed-but-unrecorded
+     regressions, or regressions whose prior Linear check failed), skip it if a live webhook triage
+     session is already active for `regressionClaimedBy || triageClaimedBy`; otherwise replay
+     `ingest <replaySubmissionId>` (falling back to `firstSubmissionId` when absent) to obtain the
+     full triage packet without re-posting to PostHog.
 2. **Check `linear.status` and `triage.action`:**
    - **`linear.status === "unknown"` (`triage.action === "linear_check_failed"`):** Never assume
      there is no duplicate. Stop and report the Linear API failure so the next sweep or retry can
@@ -73,8 +75,10 @@ ingested packets or `unrecordedFingerprints`:
      this fingerprint (or regression). For an incoming webhook trigger, stop without filing a
      second ticket. Only when explicitly resuming an abandoned `unrecordedFingerprints` entry from
      a daily sweep — after confirming no live triage session is currently running for
-     `triage.claimedBy` and `linear.activeTickets` is empty and `recorded.linearTicketId` is null
-     — resume at step 3 using the replayed triage packet.
+     `triage.claimedBy` and `linear.activeTickets` is empty, and either `recorded.linearTicketId`
+     is null (new fingerprint) or `triage.isRegression === true` (claimed-but-unrecorded regression
+     on a newer build than `recorded.coveredBuild`) — resume at step 3 using the replayed triage
+     packet (and run `record-ticket <replaySubmissionId> <newLinearId>` after filing the ticket).
    - **`triage.action === "resolved_build"` or `"already_ticketed"`:** A previously recorded or
      resolved ticket already covers this build (either its build number is at or below
      `coveredBuild`, or its ASC build `uploadedDate` / crash timestamp predates the ticket's

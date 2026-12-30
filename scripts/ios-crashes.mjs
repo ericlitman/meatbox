@@ -805,16 +805,21 @@ function pickLatestResolvedTicket(resolvedTickets, preferredIdentifier) {
   if (!Array.isArray(resolvedTickets) || resolvedTickets.length === 0) {
     return null;
   }
-  if (preferredIdentifier) {
-    const exact = resolvedTickets.find((t) => t.identifier === preferredIdentifier);
-    if (exact) {
-      return exact;
-    }
-  }
   return [...resolvedTickets].sort((a, b) => {
     const timeA = Date.parse(a.completedAt || '') || 0;
     const timeB = Date.parse(b.completedAt || '') || 0;
-    return timeB - timeA;
+    if (timeA !== timeB) {
+      return timeB - timeA;
+    }
+    if (preferredIdentifier) {
+      if (a.identifier === preferredIdentifier && b.identifier !== preferredIdentifier) {
+        return -1;
+      }
+      if (b.identifier === preferredIdentifier && a.identifier !== preferredIdentifier) {
+        return 1;
+      }
+    }
+    return 0;
   })[0];
 }
 
@@ -1296,6 +1301,24 @@ function resolveTriageDecision({
   const crashBuild = crash?.appBuild ?? null;
 
   if (linear.status !== 'ok') {
+    if (fpRecord.linearTicketId && !fpRecord.regressionClaimedBy) {
+      const isPotentialRegression =
+        Boolean(crashBuild) &&
+        Boolean(fpRecord.coveredBuild) &&
+        compareBuildVersions(crashBuild, fpRecord.coveredBuild) > 0 &&
+        !crashPredatesTimestamp(crash, fpRecord.resolvedAt);
+      if (isPotentialRegression) {
+        const pendingBuild = fpRecord.pendingRegressionSubmissionId
+          ? submissions[fpRecord.pendingRegressionSubmissionId]?.crash?.appBuild ?? null
+          : null;
+        if (
+          !fpRecord.pendingRegressionSubmissionId ||
+          compareBuildVersions(crashBuild, pendingBuild) > 0
+        ) {
+          fpRecord.pendingRegressionSubmissionId = submissionId;
+        }
+      }
+    }
     return {
       action: 'linear_check_failed',
       needsNewTicket: false,
@@ -1314,6 +1337,7 @@ function resolveTriageDecision({
       fpRecord.regressionClaimedBy = null;
       fpRecord.regressionClaimedAt = null;
     }
+    fpRecord.pendingRegressionSubmissionId = null;
     fpRecord.resolvedAt = null;
     fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, crashBuild);
     for (const seenId of fpRecord.submissionIds || []) {
@@ -1331,8 +1355,20 @@ function resolveTriageDecision({
 
   const matchedResolved = pickLatestResolvedTicket(linear.resolvedTickets, fpRecord.linearTicketId);
   if (matchedResolved) {
-    if (!fpRecord.linearTicketId) {
+    const resolvedTimeMs = matchedResolved.completedAt
+      ? Date.parse(matchedResolved.completedAt)
+      : Number.NaN;
+    const prevResolvedTimeMs = fpRecord.resolvedAt ? Date.parse(fpRecord.resolvedAt) : Number.NaN;
+    const isNewerResolvedTicket =
+      Boolean(fpRecord.linearTicketId) &&
+      matchedResolved.identifier !== fpRecord.linearTicketId &&
+      Number.isFinite(resolvedTimeMs) &&
+      (!Number.isFinite(prevResolvedTimeMs) || resolvedTimeMs > prevResolvedTimeMs);
+    if (!fpRecord.linearTicketId || isNewerResolvedTicket) {
       fpRecord.linearTicketId = matchedResolved.identifier;
+      fpRecord.regressionClaimedBy = null;
+      fpRecord.regressionClaimedAt = null;
+      fpRecord.pendingRegressionSubmissionId = null;
       for (const seenId of fpRecord.submissionIds || []) {
         if (!isReplay && seenId === submissionId) {
           continue;
@@ -1363,6 +1399,9 @@ function resolveTriageDecision({
       if (predatesFix && crashBuild) {
         fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, crashBuild);
       }
+      if (fpRecord.pendingRegressionSubmissionId === submissionId) {
+        fpRecord.pendingRegressionSubmissionId = null;
+      }
       return {
         action: isReplay ? 'already_ticketed' : 'resolved_build',
         needsNewTicket: false,
@@ -1371,6 +1410,7 @@ function resolveTriageDecision({
         isRegression: false,
       };
     }
+    fpRecord.pendingRegressionSubmissionId = null;
     if (fpRecord.regressionClaimedBy) {
       return {
         action: 'triage_in_progress',
@@ -1719,18 +1759,38 @@ export async function cmdSweep({
     ? await withStateLock(stateDir, () => {
         const state = readState(stateDir);
         return Object.values(state.fingerprints)
-          .filter((fp) => !fp.linearTicketId)
-          .map((fp) => ({
-            fingerprint: fp.fingerprint,
-            firstSubmissionId: fp.firstSubmissionId,
-            submissionIds: fp.submissionIds,
-            firstSeenAt: fp.firstSeenAt,
-            lastSeenAt: fp.lastSeenAt,
-            posthogIssueId: fp.posthogIssueId ?? null,
-            posthogIssueUrl: fp.posthogIssueUrl ?? null,
-            triageClaimedBy: fp.triageClaimedBy ?? null,
-            triageClaimedAt: fp.triageClaimedAt ?? null,
-          }));
+          .filter(
+            (fp) =>
+              !fp.linearTicketId ||
+              Boolean(fp.regressionClaimedBy) ||
+              Boolean(fp.pendingRegressionSubmissionId),
+          )
+          .map((fp) => {
+            const isRegression = Boolean(
+              fp.linearTicketId && (fp.regressionClaimedBy || fp.pendingRegressionSubmissionId),
+            );
+            const replaySubmissionId = isRegression
+              ? fp.regressionClaimedBy ?? fp.pendingRegressionSubmissionId
+              : fp.triageClaimedBy ?? fp.firstSubmissionId;
+            return {
+              fingerprint: fp.fingerprint,
+              firstSubmissionId: fp.firstSubmissionId,
+              replaySubmissionId,
+              isRegression,
+              linearTicketId: fp.linearTicketId ?? null,
+              coveredBuild: fp.coveredBuild ?? null,
+              submissionIds: fp.submissionIds,
+              firstSeenAt: fp.firstSeenAt,
+              lastSeenAt: fp.lastSeenAt,
+              posthogIssueId: fp.posthogIssueId ?? null,
+              posthogIssueUrl: fp.posthogIssueUrl ?? null,
+              triageClaimedBy: fp.triageClaimedBy ?? null,
+              triageClaimedAt: fp.triageClaimedAt ?? null,
+              regressionClaimedBy: fp.regressionClaimedBy ?? null,
+              regressionClaimedAt: fp.regressionClaimedAt ?? null,
+              pendingRegressionSubmissionId: fp.pendingRegressionSubmissionId ?? null,
+            };
+          });
       })
     : [];
 
@@ -1780,6 +1840,7 @@ export async function cmdRecordTicket(
     } else if (subBuild) {
       fpRecord.coveredBuild = maxBuildVersion(fpRecord.coveredBuild, subBuild);
     }
+    fpRecord.pendingRegressionSubmissionId = null;
 
     fpRecord.linearTicketId = linearId;
     if (posthogIssueId) {
