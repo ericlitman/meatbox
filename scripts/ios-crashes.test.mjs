@@ -258,8 +258,11 @@ async function startMockServer(handler) {
         body: rawBody ? JSON.parse(rawBody) : null,
         rawBody,
       });
-      res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(result.body ?? {}));
+      res.writeHead(result.status ?? 200, {
+        'Content-Type': 'application/json',
+        ...result.headers,
+      });
+      res.end(result.rawBody ?? JSON.stringify(result.body ?? {}));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message }));
@@ -1972,7 +1975,7 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
   ];
   let lastPostBody = null;
   let lastPatchBody = null;
-  let rejectionDetail = null;
+  let rejectionBody = null;
 
   const targetUrl = 'https://hooks.example.test/t3/secret-token-xyz987';
   const targetSecret = 'whsec_super_secret_hmac_value_123456';
@@ -1983,8 +1986,8 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
       return { body: { data: webhooks, links: {} } };
     }
     if (req.path === '/asc/v1/webhooks' && req.method === 'POST') {
-      if (rejectionDetail) {
-        return { status: 422, body: { detail: rejectionDetail } };
+      if (rejectionBody) {
+        return { status: 422, rawBody: rejectionBody };
       }
       lastPostBody = req.body;
       const created = {
@@ -2037,7 +2040,17 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
     assert.equal(webhooks[0].attributes.url, 'https://other.example.test/hooks/other');
 
     webhooks.pop();
-    rejectionDetail = `Rejected ${targetUrl} with ${targetSecret}`;
+    const marker = 'PROVIDER_TEXT_MARKER';
+    rejectionBody = JSON.stringify({
+      detail: `${marker} rejected ${targetUrl} with ${targetSecret}`,
+    }).replaceAll('/', '\\/');
+    await assert.rejects(cmdEnroll({ env }), (err) => {
+      assert.equal(err.message.includes(marker), false, err.message);
+      assert.equal(err.message.includes('secret-token-xyz987'), false, err.message);
+      assert.equal(err.message, 'ASC POST /asc/v1/webhooks failed with HTTP 422');
+      return true;
+    });
+
     const child = spawn(process.execPath, [SCRIPT_PATH, 'enroll'], {
       env: { ...process.env, ...env },
     });
@@ -2047,16 +2060,118 @@ test('enroll creates or updates matching webhook, leaves unrelated webhooks unto
     });
     const code = await new Promise((resolve) => child.on('close', resolve));
     assert.notEqual(code, 0);
-    assert.equal(stderr.includes(targetSecret), false);
-    assert.equal(stderr.includes(targetUrl), false);
+    assert.equal(stderr, 'ASC POST /asc/v1/webhooks failed with HTTP 422\n');
     assert.equal(redactSecrets(`leak ${targetSecret} ${targetUrl}`, env).includes(targetSecret), false);
-
-    rejectionDetail = `${'x'.repeat(270)}${targetSecret}`;
-    await assert.rejects(cmdEnroll({ env }), (err) => {
-      assert.equal(err.message.includes(targetSecret.slice(0, 12)), false, err.message);
-      return true;
-    });
   } finally {
     await server.close();
+  }
+});
+
+test('malformed provider responses and crash logs report fixed errors without their text', async () => {
+  const marker = 'PROVIDER_TEXT_MARKER';
+  let submissionRawBody = marker;
+  let linearResponse = { rawBody: marker };
+  const server = await startMockServer((req) => {
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_malformed') {
+      return { rawBody: submissionRawBody };
+    }
+    if (req.path === '/asc/v1/betaFeedbackCrashSubmissions/sub_malformed/crashLog') {
+      return { body: { data: { attributes: { logText: makeRunningboardTextCrash() } } } };
+    }
+    if (req.path === '/posthog/i/v0/e/') {
+      return { body: { status: 1 } };
+    }
+    if (req.path === '/posthog/api/projects/836202/error_tracking/fingerprints/resolve/') {
+      return { rawBody: marker };
+    }
+    if (req.path === '/linear/graphql') {
+      return linearResponse;
+    }
+    return { status: 404 };
+  });
+
+  const stateDir = makeTempStateDir();
+  try {
+    const env = makeTestEnv(server.baseUrl, { POSTHOG_CLI_API_KEY: 'phx_synthetic_test_key' });
+
+    await assert.rejects(cmdFetch('sub_malformed', { env }), (err) => {
+      assert.equal(
+        err.message,
+        'ASC GET /asc/v1/betaFeedbackCrashSubmissions/sub_malformed returned invalid JSON',
+      );
+      assert.equal(err.cause, undefined);
+      return true;
+    });
+
+    submissionRawBody = JSON.stringify({ data: { id: 'sub_malformed', attributes: {} } });
+    const invalidJson = await cmdIngest('sub_malformed', { stateDir, env });
+    assert.equal(
+      invalidJson.posthog.lookupError,
+      'PostHog fingerprint lookup GET /posthog/api/projects/836202/error_tracking/fingerprints/resolve/ returned invalid JSON',
+    );
+    assert.equal(
+      invalidJson.linear.error,
+      'Linear GraphQL POST /linear/graphql returned invalid JSON',
+    );
+    assert.equal(JSON.stringify(invalidJson).includes(marker), false);
+
+    linearResponse = { body: { errors: [{ message: marker }] } };
+    const graphqlErrors = await cmdIngest('sub_malformed', { stateDir, env });
+    assert.equal(graphqlErrors.linear.error, 'Linear GraphQL returned errors');
+    assert.equal(JSON.stringify(graphqlErrors).includes(marker), false);
+  } finally {
+    await server.close();
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
+  }
+
+  for (const log of [`{"a":${marker}}`, `{"a":${marker}}\n{}`, `{}\n{"a":${marker}}`]) {
+    assert.throws(
+      () => parseAppleCrashLog(log),
+      (err) => {
+        assert.equal(err.message, 'Malformed .ips JSON crash log');
+        assert.equal(err.cause, undefined);
+        return true;
+      },
+    );
+  }
+});
+
+test('enroll refuses redirects without forwarding the webhook secret', async () => {
+  const redirectedRequests = [];
+  const redirectTarget = await startMockServer((req) => {
+    redirectedRequests.push(`${req.method} ${req.path}`);
+    return { body: { data: { id: 'hook_redirected' } } };
+  });
+  const webhookUrl = 'https://hooks.example.test/t3/synthetic-path-token';
+  let webhooks = [];
+  const server = await startMockServer((req) => {
+    if (req.method === 'GET') {
+      return { body: { data: webhooks, links: {} } };
+    }
+    return {
+      status: req.method === 'POST' ? 307 : 302,
+      headers: { Location: `${redirectTarget.baseUrl}${req.path}` },
+    };
+  });
+
+  try {
+    const env = makeTestEnv(server.baseUrl, {
+      IOS_CRASH_WEBHOOK_URL: webhookUrl,
+      IOS_CRASH_WEBHOOK_SECRET: 'whsec_synthetic_redirect_secret',
+    });
+
+    await assert.rejects(
+      cmdEnroll({ env }),
+      /^Error: ASC POST \/asc\/v1\/webhooks failed: fetch failed \(unexpected redirect\)$/,
+    );
+    webhooks = [{ id: 'hook_1', type: 'webhooks', attributes: { url: webhookUrl } }];
+    await assert.rejects(
+      cmdEnroll({ env }),
+      /^Error: ASC PATCH \/asc\/v1\/webhooks\/hook_1 failed: fetch failed \(unexpected redirect\)$/,
+    );
+    assert.deepEqual(redirectedRequests, []);
+  } finally {
+    await server.close();
+    await redirectTarget.close();
   }
 });

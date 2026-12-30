@@ -255,8 +255,12 @@ function parseIpsCrashLog(rawText, fallback = {}) {
     if (newlineIdx < 0) {
       throw new Error('Malformed .ips JSON crash log');
     }
-    header = JSON.parse(trimmed.slice(0, newlineIdx));
-    payload = JSON.parse(trimmed.slice(newlineIdx + 1));
+    try {
+      header = JSON.parse(trimmed.slice(0, newlineIdx));
+      payload = JSON.parse(trimmed.slice(newlineIdx + 1));
+    } catch {
+      throw new Error('Malformed .ips JSON crash log');
+    }
   }
 
   const bundleInfo = payload.bundleInfo || {};
@@ -715,10 +719,6 @@ export function redactSecrets(message, env = process.env) {
   return out;
 }
 
-function redactedExcerpt(text, maxLength, env) {
-  return redactSecrets(text, env).slice(0, maxLength);
-}
-
 function createAscJwt(env = process.env) {
   const missing = ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY'].filter((k) => !env[k]);
   if (missing.length > 0) {
@@ -856,7 +856,7 @@ async function ascRequest(pathOrNextLink, { method = 'GET', body, env = process.
     Authorization: `Bearer ${jwt}`,
     Accept: 'application/json',
   };
-  const init = { method, headers };
+  const init = { method, headers, redirect: 'error' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -872,10 +872,13 @@ async function ascRequest(pathOrNextLink, { method = 'GET', body, env = process.
     });
   }
   if (!response.ok) {
-    const safeBody = redactedExcerpt(text, 300, env);
-    throw new Error(`ASC ${method} ${targetPath} failed with HTTP ${response.status}: ${safeBody}`);
+    throw new Error(`ASC ${method} ${targetPath} failed with HTTP ${response.status}`);
   }
-  return text ? JSON.parse(text) : {};
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`ASC ${method} ${targetPath} returned invalid JSON`);
+  }
 }
 
 async function fetchSubmissionAndLog(submissionId, { env = process.env, fetchImpl = fetch } = {}) {
@@ -918,14 +921,14 @@ async function postExceptionToPostHog(payload, { env = process.env, fetchImpl = 
   const captureUrl = env.POSTHOG_CAPTURE_URL || DEFAULT_POSTHOG_CAPTURE_URL;
   const targetPath = safeUrlPathname(captureUrl);
   let response;
-  let text;
   try {
     response = await fetchImpl(captureUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      redirect: 'error',
     });
-    text = await response.text();
+    await response.text();
   } catch (err) {
     throw new Error(
       `PostHog capture POST ${targetPath} failed: ${formatNetworkError(err, env)}`,
@@ -933,9 +936,7 @@ async function postExceptionToPostHog(payload, { env = process.env, fetchImpl = 
     );
   }
   if (!response.ok) {
-    throw new Error(
-      `PostHog capture POST ${targetPath} failed with HTTP ${response.status}: ${redactedExcerpt(text, 300, env)}`,
-    );
+    throw new Error(`PostHog capture POST ${targetPath} failed with HTTP ${response.status}`);
   }
 }
 
@@ -963,6 +964,7 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
         Authorization: `Bearer ${apiKey}`,
         Accept: 'application/json',
       },
+      redirect: 'error',
     });
     if (response.status === 404) {
       return {
@@ -983,7 +985,20 @@ async function lookupPostHogIssue(fingerprint, { env = process.env, fetchImpl = 
         lookupError: `PostHog fingerprint lookup GET ${targetPath} returned HTTP ${response.status}`,
       };
     }
-    const data = await response.json();
+    const text = await response.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return {
+        projectId,
+        issueId: null,
+        issueUrl: null,
+        errorTrackingUrl,
+        lookupStatus: 'error',
+        lookupError: `PostHog fingerprint lookup GET ${targetPath} returned invalid JSON`,
+      };
+    }
     const issueId = data?.issue_id ? String(data.issue_id) : null;
     if (!issueId) {
       return {
@@ -1057,6 +1072,7 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
         Authorization: apiKey,
       },
       body: JSON.stringify({ query, variables: { fingerprint } }),
+      redirect: 'error',
     });
     const text = await response.text();
     if (!response.ok) {
@@ -1064,16 +1080,26 @@ async function lookupActiveLinearTickets(fingerprint, { env = process.env, fetch
         status: 'unknown',
         activeTickets: [],
         resolvedTickets: [],
-        error: `Linear GraphQL POST ${targetPath} failed with HTTP ${response.status}: ${redactedExcerpt(text, 200, env)}`,
+        error: `Linear GraphQL POST ${targetPath} failed with HTTP ${response.status}`,
       };
     }
-    const payload = JSON.parse(text);
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      return {
+        status: 'unknown',
+        activeTickets: [],
+        resolvedTickets: [],
+        error: `Linear GraphQL POST ${targetPath} returned invalid JSON`,
+      };
+    }
     if (Array.isArray(payload.errors) && payload.errors.length > 0) {
       return {
         status: 'unknown',
         activeTickets: [],
         resolvedTickets: [],
-        error: redactSecrets(payload.errors.map((e) => e.message).join('; '), env),
+        error: 'Linear GraphQL returned errors',
       };
     }
     const nodes = payload.data?.issues?.nodes;
