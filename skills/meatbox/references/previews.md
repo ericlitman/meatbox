@@ -51,6 +51,32 @@ Without T3 Code, or when T3 has no default model, make the draft yourself. If th
 signed out or out of quota, do not switch to another account, provider or model. Use the pinned
 Before instead.
 
+### iOS and macOS SwiftUI previews
+
+On an Apple Silicon Mac where `swapify` is installed, use it in the draft checkout for first drafts
+and mark redraws of iOS and macOS SwiftUI apps.
+
+1. Before the first launch, change the draft's code to load fixture data and to use no real account,
+   file, App Group or keychain storage. Swapify cannot pass launch arguments, and a new bundle ID
+   alone does not separate shared or hard-coded storage. Keep this setup in Before and in every
+   After.
+2. In the folder with the `.xcodeproj` or `.xcworkspace`, run `swapify init --no-agents`. Add
+   `--scheme <name>` or `--project <path>` when several exist.
+3. Launch the app:
+   - iOS 26 or later simulator that you leased or booted: `swapify run --udid <simulator-udid>`
+   - Connected iPhone with iOS 26 or later: `swapify run --device --udid <device-udid>`
+   - macOS app: `swapify run --mac`. If its `.entitlements` file turns on
+     `com.apple.security.app-sandbox`, turn that off in the draft checkout first.
+4. For the first draft, capture Before with `swapify screenshot`. For a redraw, reuse the saved
+   original Before.
+5. Edit the Swift files and run `swapify reload <file>`, which also captures After. Copy that image
+   out of `.swapify`, because the next launch deletes it.
+
+If a reload is refused or the app crashes, repeat the exact launch command from step 3. Once it
+succeeds, capture After with `swapify screenshot`. If Swapify is missing or still fails, build with
+`xcodebuild` and capture both images that way, with Before from the original code plus only step 1's
+setup.
+
 ## Off, or no draft possible: pin the Before
 
 Draw numbered pins on the Before image where the change goes. Attach it once in

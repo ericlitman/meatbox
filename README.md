@@ -26,6 +26,8 @@ Agents attach before and after frames to choice cards. Inspect them side by side
 
 When the agent redraws, the new version lands on the same card with a push alert on your iPhone and a short answer beside every mark. Flip between **Before**, **After 1**, and **After 2** to compare rounds. If the earlier cut was better, choose **Go back to After 1**.
 
+On Apple Silicon Macs, agents can optionally pair Meatbox with [Swapify](https://github.com/tornikegomareli/swapify) as a fast-preview companion for iOS and macOS SwiftUI apps (see [UI preview rules](skills/meatbox/references/previews.md)).
+
 <p align="center">
   <img src="docs/images/mac-visual-review.png" alt="Meatbox visual before-and-after review on Mac showing numbered marks on a billing header redesign and the agent's replies beside each mark" width="640">
 </p>
