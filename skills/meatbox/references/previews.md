@@ -70,7 +70,7 @@ for both initial Before/After drafts and mark redraws on iOS (26 or later) and m
 
    Pass `--scheme <name>` or `--project <path>` when several exist.
 3. Launch the target app:
-   - iOS simulator: `swapify run`
+   - iOS simulator that you leased or booted: `swapify run --udid <simulator-udid>`
    - Connected iPhone: `swapify run --device`
    - macOS app: `swapify run --mac`
 4. Capture the Before frame with `swapify screenshot`. Pass `--full` for the whole simulator or
@@ -80,10 +80,10 @@ for both initial Before/After drafts and mark redraws on iOS (26 or later) and m
 
 Capture Before and After with the same method, and recapture both if you switch capture methods.
 
-After a type memory-layout change, a refused reload, or a crash, run `swapify run` (with `--device`
-or `--mac` as appropriate) again or perform a normal `xcodebuild` build and capture. Fall back to a
-normal `xcodebuild` build and capture whenever `swapify` is missing, unsupported, or failing (for
-example, on symlinked source files).
+After a type memory-layout change, a refused reload, or a crash, repeat the same launch command,
+including `--udid`, `--device` or `--mac`, or perform a normal `xcodebuild` build and capture. Fall
+back to a normal `xcodebuild` build and capture whenever `swapify` is missing, unsupported, or
+failing (for example, on symlinked source files).
 
 ## Off, or no draft possible: pin the Before
 
