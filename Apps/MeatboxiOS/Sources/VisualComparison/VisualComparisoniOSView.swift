@@ -56,6 +56,6 @@ struct PlatformComparison: View {
             }
         }
         .inspection(review)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width = $0 }
     }
 }

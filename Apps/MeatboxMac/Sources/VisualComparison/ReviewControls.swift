@@ -284,8 +284,9 @@ struct CanvasTools: View {
             toggle(.pin, "Pin", icon: "mappin", active: "mappin.circle.fill", help: "Place a pin")
         }
         if review.offersMarks {
-            toggle(.mark, "Mark", icon: "pencil.tip.crop.circle",
-                   active: "pencil.tip.crop.circle.fill", help: "Mark a spot or an area")
+            toggle(.mark, "Markup", icon: "pencil.tip.crop.circle",
+                   active: "pencil.tip.crop.circle.fill",
+                   help: "Mark up a spot or area to request edits")
         }
         if review.isBeforeAfter, review.editable, let pair = review.pair {
             let flagged = review.annotations.manifest?.isFlagged(pair.id) == true

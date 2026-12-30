@@ -97,23 +97,24 @@ private struct ComparisonInspection: View {
 
     @ViewBuilder private var topBar: some View {
         if review.isBeforeAfter, let pair = review.pair, let position = review.pairPosition {
+            let title = position.total > 1
+                ? "\(pair.name) · \(position.index) of \(position.total)" : pair.name
             ViewThatFits {
                 HStack(spacing: 8) {
-                    Text(position
-                        .total > 1 ?
-                        "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
+                    Text(title)
                     pairZoom
                     CanvasTools(review: review)
                     done
                 }
                 VStack {
-                    Text(position
-                        .total > 1 ?
-                        "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
+                    HStack {
+                        Text(title)
+                        Spacer()
+                        done
+                    }
                     HStack {
                         pairZoom
                         CanvasTools(review: review)
-                        done
                     }
                 }
             }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
