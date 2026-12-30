@@ -292,11 +292,11 @@ extension MacServiceHelperController {
         return await isAgentRunning()
     }
 
-    func waitUntilReady(
-        timeout: Duration = .seconds(10)
-    ) async throws -> MeatboxRuntime.LocalHealth? {
+    private static let startupHealthPeriod = Duration.seconds(60)
+
+    func waitUntilReady() async throws -> MeatboxRuntime.LocalHealth? {
         let clock = ContinuousClock()
-        let deadline = clock.now + timeout
+        let deadline = clock.now + Self.startupHealthPeriod
         while running {
             try Task.checkCancellation()
             let remaining = clock.now.duration(to: deadline)
