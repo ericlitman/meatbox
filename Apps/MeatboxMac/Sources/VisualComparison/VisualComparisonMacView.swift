@@ -120,7 +120,7 @@ struct PlatformComparison: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width = $0 }
         .inspection(review, ready: heavyAttachmentsReady)
         .task(id: heavyAttachmentsReady ? rasters : nil) {
             guard heavyAttachmentsReady, !review.inspecting else { return }

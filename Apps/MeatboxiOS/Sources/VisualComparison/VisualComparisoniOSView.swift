@@ -17,13 +17,7 @@ struct PlatformComparison: View {
             if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
                 Text(summary).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .top, spacing: 8) {
-                if !review.isPairFlipMode, review.frames.count > 1 {
-                    CompareButton(review: review)
-                }
-                Spacer(minLength: 0)
-                CanvasTools(review: review)
-            }
+            toolsRow
             let size = ComparisonLayout.pairImageSize(
                 containerWidth: width, aspectRatio: review.pairAspectRatio,
                 availableHeight: nil, phone: true
@@ -57,6 +51,36 @@ struct PlatformComparison: View {
             }
         }
         .inspection(review)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width = $0 }
+    }
+
+    @ViewBuilder private var toolsRow: some View {
+        if !review.isPairFlipMode, review.frames.count > 1 {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    CompareButton(review: review).fixedSize()
+                    Spacer(minLength: 0)
+                    CanvasTools(review: review)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    CompareButton(review: review)
+                    canvasTools
+                }
+            }
+        } else {
+            canvasTools
+        }
+    }
+
+    private var canvasTools: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                CanvasTools(review: review)
+            }
+            VStack(alignment: .trailing, spacing: 8) {
+                CanvasTools(review: review)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
