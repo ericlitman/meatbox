@@ -63,7 +63,7 @@ public final class DraftFileStore: Sendable {
 
     public func load(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
         let url = account.draft(id, revision: revision)
-        return try account.coordinated {
+        return try account.readUnlocked {
             let record = try account.load(LocalDraftRecord.self, at: url)
             if let draft = record?.draft {
                 guard draft.accountId == account.accountId, draft.requestId == id,
@@ -75,7 +75,7 @@ public final class DraftFileStore: Sendable {
 
     public func older(_ id: RequestId, than revision: UInt32) throws -> [LocalDraftRecord] {
         let folder = account.drafts(id)
-        let names = try account.coordinated {
+        let names = try account.readUnlocked {
             do {
                 return try FileManager.default.contentsOfDirectory(atPath: folder.path)
             } catch CocoaError.fileReadNoSuchFile {
@@ -192,7 +192,7 @@ public final class DraftFileStore: Sendable {
     }
 
     func close() {
-        try? account.invalidate { observers.withLock { $0 = Observers() } }
+        account.deactivate { observers.withLock { $0 = Observers() } }
     }
 
     func settle(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {

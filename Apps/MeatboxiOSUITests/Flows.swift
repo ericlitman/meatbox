@@ -89,6 +89,32 @@ final class Flows: XCTestCase {
         tapSend(on: .pictures)
     }
 
+    func testBackgroundDraft() throws {
+        let note = try openNote(on: .interval)
+        note.typeText("background draft note")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.activate()
+        XCTAssertFalse(
+            app.staticTexts["Shared storage unavailable"].exists,
+            "Shared storage became unavailable after backgrounding"
+        )
+        XCTAssertFalse(
+            app.alerts.firstMatch.exists,
+            "An unexpected alert appeared after returning from background"
+        )
+        let restored = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH 'Note, '")).firstMatch
+        require(restored, "The draft note field disappeared after returning from background")
+        XCTAssertEqual(restored.value as? String, "background draft note")
+        attachScreenshot("after-reopen")
+        focus(restored)
+        app.typeText("\nforeground edit")
+        Thread.sleep(forTimeInterval: 2)
+        attachScreenshot("after-foreground-edit")
+        XCTAssertEqual(restored.value as? String, "background draft note\nforeground edit")
+    }
+
     private func typeEightLines(in note: XCUIElement) {
         let send = app.buttons["Send"]
         let numbers = ["one", "two", "three", "four", "five", "six", "seven", "eight"]

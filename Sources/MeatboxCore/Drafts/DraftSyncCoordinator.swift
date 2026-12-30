@@ -111,6 +111,7 @@ public actor DraftSyncCoordinator {
 
     func flushAllPending() async {
         for key in store.changes.keys {
+            guard !Task.isCancelled else { return }
             await flushPending(key.requestId, revision: key.revision)
         }
     }
@@ -138,7 +139,7 @@ public actor DraftSyncCoordinator {
                 try await upload(key, drain: drain, uploaded: &uploaded)
             } catch {
                 let cancelled = Task.isCancelled && (error as? URLError)?.code == .cancelled
-                if !(error is CancellationError), !cancelled {
+                if !(error is CancellationError), !(error is SharedFileLockError), !cancelled {
                     failed.insert(key)
                     publish(key, synced: uploaded)
                 }

@@ -62,6 +62,8 @@ public struct AppGroupStorage: Sendable {
                            locks: base.appending(path: "locks"), shared: true)
             do {
                 try SharedFileLock.withLock(at: storage.locks.appending(path: "storage.lock")) {}
+            } catch let error as SharedFileLockError {
+                throw error
             } catch {
                 throw AppGroupStorageError.containerUnwritable(group, error.localizedDescription)
             }
@@ -121,6 +123,8 @@ public struct AppGroupStorage: Sendable {
                 }
                 legacyDefaults.removeObject(forKey: "accounts")
             }
+        } catch let error as SharedFileLockError {
+            throw error
         } catch {
             throw AppGroupStorageError.migrationFailed(error.localizedDescription)
         }

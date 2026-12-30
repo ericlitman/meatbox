@@ -88,19 +88,16 @@ extension IOSAppCoordinator {
 
     func resignLiveSync() {
         guard let release = stopLiveSync() else { return }
-        var background = UIBackgroundTaskIdentifier.invalid
-        @MainActor func finish() {
-            guard background != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(background)
-            background = .invalid
-        }
-        background = UIApplication.shared.beginBackgroundTask {
+        guard let background = IOSBackgroundWriteGuard.beginTask(
+            named: "MeatboxResignLiveSync",
+            onExpire: { release.cancel() }
+        ) else {
             release.cancel()
-            finish()
+            return
         }
         Task {
             await release.value
-            finish()
+            background.end()
         }
     }
 }

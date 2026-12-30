@@ -6,13 +6,13 @@ typealias InboxAccount = ServerAccount
 
 @MainActor @Observable
 final class IOSAppCoordinator {
-    let credentials: KeychainCredentialStore?
-    let storage: AppGroupStorage?
-    let storageError: String?
+    var credentials: KeychainCredentialStore?
+    var storage: AppGroupStorage?
+    var storageError: String?
     let approval = PairingApproval()
-    let enrollment: OwnerEnrollment?
+    var enrollment: OwnerEnrollment?
     var discoveredServers: [ServerCandidate] = []
-    let sessions: AccountSessionManager?
+    var sessions: AccountSessionManager?
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
         UNUserNotificationCenter.current(),
         register: { UIApplication.shared.registerForRemoteNotifications() }
@@ -21,9 +21,9 @@ final class IOSAppCoordinator {
         register: { UIApplication.shared.registerForRemoteNotifications() }
     )
     @ObservationIgnored let cloudInbox = CloudInbox()
-    private(set) var accounts: [InboxAccount]
+    var accounts: [InboxAccount] = []
     var cloudAccounts: [InboxAccount] = []
-    private(set) var starting = true
+    var starting = true
     var demo: InboxStore?
     var interactiveDemo = false
     var openingSample = false
@@ -39,7 +39,8 @@ final class IOSAppCoordinator {
     var foreground: Task<Void, Never>?
     private(set) var joining = false
     var enrollingAutomatically = false
-    private var queuedLink: URL?
+    @ObservationIgnored var deferredOpen = false
+    var queuedLink: URL?
     var accountEpoch: UInt64 = 0
     var launchTap: NotificationEvent?
     let readerSurface = UUID()
@@ -61,49 +62,27 @@ final class IOSAppCoordinator {
     }
 
     init() {
-        let application = UIApplication.shared
-        SharedFileLock.registerBackgroundGuard {
-            IOSBackgroundWriteGuard.start(application)
-        }
-        do {
-            let raw = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier")
-            let storage = try AppGroupStorage.resolve(
-                declaredGroup: AppGroupStorage.declaredIdentifier(from: raw),
-                containerURL: FileManager.default
-                    .containerURL(forSecurityApplicationGroupIdentifier:),
-                legacyRoot: .applicationSupportDirectory, allowMigration: true
-            )
-            accounts = try storage.loadAccounts()
-            cloudAccounts = (try? storage.loadCloudAccounts()) ?? []
-            self.storage = storage
-            storageError = nil
-            try? EnrollmentKeychain.migrateAll()
-            let credentials = KeychainCredentialStore(root: storage.root)
-            self.credentials = credentials
-            enrollment = OwnerEnrollment(root: storage.root)
-            sessions = AccountSessionManager(root: storage.root, credentials: credentials)
-        } catch {
-            storage = nil
-            storageError = error.localizedDescription
-            accounts = []
-            credentials = nil
-            enrollment = nil
-            sessions = nil
-            starting = false
-            self.error = error.localizedDescription
-        }
+        IOSBackgroundWriteGuard.register()
+        ensureStorage()
     }
 
     func open(_ url: URL?) {
         guard storageError == nil else { return }
+        if storage == nil, !ensureStorage() {
+            deferredOpen = true
+            queuedLink = url ?? queuedLink
+            return
+        }
         if joining {
             queuedLink = url ?? queuedLink
             return
         }
+        deferredOpen = false
         foreground?.cancel()
         foreground = Task {
+            var suspended = false
             defer {
-                if !Task.isCancelled {
+                if !Task.isCancelled, !suspended {
                     starting = false
                     startLiveSync()
                 }
@@ -117,6 +96,10 @@ final class IOSAppCoordinator {
                 } else {
                     await openLaunchTap()
                 }
+            } catch is SharedFileLockError {
+                suspended = true
+                deferredOpen = true
+                queuedLink = url ?? queuedLink
             } catch where !Task.isCancelled {
                 self.error = url == nil ? "Couldn’t load this inbox." :
                     "This link is unavailable. Check the account and refresh the inbox."

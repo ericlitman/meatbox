@@ -7,10 +7,10 @@ public enum SyncFreshness: Sendable {
 public actor SyncEngine {
     public nonisolated let drafts: DraftFileStore
     public nonisolated let draftSync: DraftSyncCoordinator?
-    private let account: AccountDirectory
+    let account: AccountDirectory
     let transport: any InboxTransport
     let forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)?
-    private let file: URL
+    let file: URL
     private(set) var cache: InboxCache
     private(set) var freshness: SyncFreshness
     private var failure: SyncFailure?
@@ -72,16 +72,8 @@ public actor SyncEngine {
         try account.access { (cache, freshness) }
     }
 
-    func diskCache() throws -> InboxCache? {
-        guard let saved = try account.loadInbox(at: file) else { return nil }
-        guard saved.tokenHash == cache.tokenHash,
-              transport.tokenHash == nil || transport.tokenHash == saved.tokenHash
-        else { throw InboxError.wrongAccount }
-        return saved
-    }
-
     public func reloadFromDisk() throws {
-        guard let saved = try account.coordinated({ try diskCache() }) else { return }
+        guard let saved = try account.readUnlocked({ try diskCache() }) else { return }
         if saved.cursor == nil {
             freshness = .unavailable
         } else if saved.cursor != cache.cursor || freshness != .live {
@@ -381,8 +373,9 @@ extension SyncEngine {
     }
 
     private func failed(_ error: any Error) async {
+        freshness = cache.cursor == nil ? .unavailable : .stale
+        guard !(error is SharedFileLockError) else { return }
         let endpoint = await (transport as? HTTPInboxTransport)?.endpoint
         failure = SyncFailure(error, endpoint: endpoint)
-        freshness = cache.cursor == nil ? .unavailable : .stale
     }
 }

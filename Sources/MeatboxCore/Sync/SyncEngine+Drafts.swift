@@ -14,6 +14,8 @@ extension SyncEngine {
                 }
             } catch let error as CancellationError {
                 throw error
+            } catch let error as SharedFileLockError {
+                throw error
             } catch {
                 try Task.checkCancellation()
             }
