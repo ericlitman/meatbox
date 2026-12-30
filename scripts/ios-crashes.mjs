@@ -1248,14 +1248,7 @@ function readState(stateDir) {
   if (!fs.existsSync(statePath)) {
     return emptyState();
   }
-  const raw = fs.readFileSync(statePath, 'utf8');
-  const parsed = JSON.parse(raw);
-  return {
-    version: 1,
-    submissions: parsed.submissions && typeof parsed.submissions === 'object' ? parsed.submissions : {},
-    fingerprints:
-      parsed.fingerprints && typeof parsed.fingerprints === 'object' ? parsed.fingerprints : {},
-  };
+  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
 }
 
 function writeState(stateDir, state) {
