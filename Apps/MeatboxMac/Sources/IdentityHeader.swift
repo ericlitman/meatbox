@@ -6,6 +6,7 @@ struct ConversationLink: View {
     let server: String
     #if os(macOS)
         let window: () -> NSWindow?
+        var surface: MacSurface?
     #else
         @State private var failed: URL?
     #endif
@@ -17,6 +18,25 @@ struct ConversationLink: View {
     var launch: (() async throws -> URL)?
     @State private var launching = false
     @State private var launchError: String?
+    #if os(macOS)
+        @State private var shortcutToken = UUID()
+
+        private struct ShortcutState: Equatable {
+            let requestId: RequestId
+            let openSource: URL?
+            let canLaunch: Bool
+            let launching: Bool
+        }
+
+        private var shortcutState: ShortcutState {
+            ShortcutState(
+                requestId: request.identity.requestId,
+                openSource: InboxActionController.openSource(for: request),
+                canLaunch: canLaunch,
+                launching: launching
+            )
+        }
+    #endif
 
     private var canLaunch: Bool {
         launch != nil && InteractionKind(request.interaction) == .artifact
@@ -47,11 +67,21 @@ struct ConversationLink: View {
                     launching = false
                 }
             }
-            .onDisappear { launching = false }
+            .onDisappear {
+                launching = false
+                #if os(macOS)
+                    surface?.clearConversationTarget(token: shortcutToken)
+                #endif
+            }
             .onChange(of: request.identity.requestId) {
                 launching = false
                 launchError = nil
             }
+            #if os(macOS)
+            .onChange(of: shortcutState, initial: true) {
+                syncShortcut()
+            }
+            #endif
             .alert("Couldn’t start the conversation", isPresented: Binding(
                 get: { launchError != nil }, set: { _ in launchError = nil }
             ), presenting: launchError) { _ in
@@ -83,6 +113,9 @@ struct ConversationLink: View {
                 }
                 .buttonStyle(ReaderButton())
                 .fixedSize()
+                #if os(macOS)
+                    .help("Talk it through (⌘T)")
+                #endif
             }
             Button(action: start) {
                 Image(systemName: "bubble.left.and.bubble.right")
@@ -93,7 +126,7 @@ struct ConversationLink: View {
             .buttonStyle(ReaderButton(square: true))
             .accessibilityLabel("Talk it through")
             #if os(macOS)
-                .help("Talk it through")
+                .help("Talk it through (⌘T)")
             #else
                 .accessibilityShowsLargeContentViewer { Text("Talk it through") }
             #endif
@@ -106,8 +139,23 @@ struct ConversationLink: View {
             Task { await open(url) }
         } else if canLaunch {
             launching = true
+            #if os(macOS)
+                syncShortcut(launching: true)
+            #endif
         }
     }
+
+    #if os(macOS)
+        private func syncShortcut(launching: Bool? = nil) {
+            surface?.setConversationTarget(.init(
+                token: shortcutToken,
+                requestId: request.identity.requestId,
+                canLaunch: canLaunch,
+                launching: launching ?? self.launching,
+                open: start
+            ))
+        }
+    #endif
 
     private func open(_ url: URL) async {
         let links = ThreadLinkResolver(url)

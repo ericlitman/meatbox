@@ -332,6 +332,7 @@ extension MacAppCoordinator {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(checkForUpdates): updater?.canInvokeCheck ?? false
+        case #selector(talkItThrough): canTalkItThrough()
         case #selector(previousCard): canStepFromKeyboard(-1)
         case #selector(nextCard): canStepFromKeyboard(1)
         default: true
