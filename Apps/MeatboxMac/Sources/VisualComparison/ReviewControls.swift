@@ -266,7 +266,7 @@ struct CanvasTool: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Appearance.metadata)
+            .font(Appearance.metadata).lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? Color.meatbox : Color.primary)
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.quaternary, in: Capsule())

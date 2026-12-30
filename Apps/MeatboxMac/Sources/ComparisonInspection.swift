@@ -112,7 +112,7 @@ private struct ComparisonInspection: View {
                         Spacer()
                         done
                     }
-                    HStack {
+                    WrappingRow {
                         pairZoom
                         CanvasTools(review: review)
                     }
@@ -214,5 +214,80 @@ private struct ComparisonInspection: View {
                 }
             #endif
         }.padding(Appearance.inset)
+    }
+}
+
+struct WrappingRow: Layout {
+    private struct Row {
+        let indices: [Int]
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    var alignment: HorizontalAlignment = .center
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(
+        proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()
+    ) -> CGSize {
+        let rows = rows(for: subviews, maxWidth: proposal.width ?? .infinity)
+        let widest = rows.map(\.width).max() ?? 0
+        let width = if let proposed = proposal.width, proposed.isFinite {
+            max(proposed, widest)
+        } else {
+            widest
+        }
+        let height = rows.map(\.height).reduce(0, +)
+            + CGFloat(max(rows.count - 1, 0)) * spacing
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()
+    ) {
+        var rowY = bounds.minY
+        for row in rows(for: subviews, maxWidth: bounds.width) {
+            var itemX: CGFloat = if alignment == .trailing {
+                bounds.maxX - row.width
+            } else if alignment == .center {
+                bounds.minX + (bounds.width - row.width) / 2
+            } else {
+                bounds.minX
+            }
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(
+                    at: CGPoint(x: itemX, y: rowY + (row.height - size.height) / 2),
+                    proposal: ProposedViewSize(size)
+                )
+                itemX += size.width + spacing
+            }
+            rowY += row.height + spacing
+        }
+    }
+
+    private func rows(for subviews: Subviews, maxWidth: CGFloat) -> [Row] {
+        var result: [Row] = []
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let next = indices.isEmpty ? size.width : width + spacing + size.width
+            if !indices.isEmpty, next > maxWidth {
+                result.append(Row(indices: indices, width: width, height: height))
+                indices = [index]
+                width = size.width
+                height = size.height
+            } else {
+                indices.append(index)
+                width = next
+                height = max(height, size.height)
+            }
+        }
+        if !indices.isEmpty {
+            result.append(Row(indices: indices, width: width, height: height))
+        }
+        return result
     }
 }
