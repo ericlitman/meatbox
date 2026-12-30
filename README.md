@@ -22,7 +22,7 @@ Click the mark under your Mac's camera or menu bar to open your inbox without sw
 
 ### Mark up screenshots and watch the agent redraw
 
-Agents attach before and after frames to choice cards. Inspect them side by side or toggle between them, tap **Mark** to drop numbered spots or boxes right on the image with notes, and send your changes back. While the agent works, the card holds your notes and shows **Stop waiting** if you want to cancel the wait.
+Agents attach before and after frames to choice cards. Inspect them side by side or toggle between them, tap **Markup** to drop numbered spots or boxes right on the image with notes, and send your changes back. While the agent works, the card holds your notes and shows **Stop waiting** if you want to cancel the wait.
 
 When the agent redraws, the new version lands on the same card with a push alert on your iPhone and a short answer beside every mark. Flip between **Before**, **After 1**, and **After 2** to compare rounds. If the earlier cut was better, choose **Go back to After 1**.
 
