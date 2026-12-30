@@ -353,20 +353,21 @@ release only if the release-gate check itself changed since the last release: th
 section.
 
 Never record a fake `pass`, `skipped` or `fail-ship` for an unrun or undecided check; the only
-rehearsed status is a labeled `fail`, which blocks final release. Never push a final tag while any
-checklist item is actually unrun, and never move a tag.
+rehearsed status is a labeled `fail`, which blocks final release. Never move a tag.
 
 ### Failure and next candidate
 
-A real failure on a candidate satisfies this step. If no real failure occurs:
+A real failure on a candidate satisfies this step if that candidate also has a finished, untouched
+item to carry. Otherwise:
 
-1. Cut `v$VERSION-pre.1` on an earlier green `main` commit whose remaining merges up to the target
-   release commit leave at least one finished checklist item untouched, so no dummy commit or pull
-   request is needed.
+1. Cut `v$VERSION-pre.1` on a green `main` commit after the last final release and before the target
+   release commit. The remaining merges up to the target must leave at least one finished checklist
+   item untouched, so no dummy commit or pull request is needed.
 2. Wait for `v$VERSION-pre.1` to publish, then finish and record at least one untouched item on
    its commit.
-3. Record one labeled rehearsal `fail` on `v$VERSION-pre.1`. Keep the note public-safe, within
-   GitHub's 140-character limit including the `fail: ` prefix, and clearly labeled as a rehearsal.
+3. Record one labeled rehearsal `fail` on `v$VERSION-pre.1`, for a different item from the one in
+   step 2. Keep the note public-safe, within GitHub's 140-character limit including the `fail: `
+   prefix, and clearly labeled as a rehearsal.
 4. Follow [After a failure](#after-a-failure): keep the script's printed item and merge list in one
    Linear issue titled `Release checklist fails on v$VERSION`, marked as a rehearsal.
 5. Cut `v$VERSION-pre.2` on the newer target `main` commit and wait for its release. Genuinely run
@@ -391,8 +392,9 @@ release's Linear issue. Never install that build over a real Meatbox app.
 ### Refusal and recovery
 
 1. Finish all five checklist items on the final candidate commit.
-2. Record four of the five results, holding back only the recording of the fifth already-finished
-   result.
+2. Hold back one finished result, new or carried, whose item has no status on `$SHA`. Record the
+   other four, then run `scripts/release-checklist.sh verify "$SHA"`. Continue only if it refuses
+   and names only the held-back item, shown as `missing`.
 3. Upgrade the live server to `$CANDIDATE`, then push the final `v$VERSION` tag on `$SHA`.
 4. Confirm that the `checklist` job in `release.yml` and the `prepare` job in `testflight.yml` both
    fail naming that missing item, and that no build, signing, upload or publish job starts.
