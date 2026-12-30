@@ -96,12 +96,6 @@ final class MacServiceHelperController {
         }
     }
 
-    func external() {
-        if !running {
-            state = .externalServer
-        }
-    }
-
     func markExternal() {
         if process == nil {
             state = .externalServer

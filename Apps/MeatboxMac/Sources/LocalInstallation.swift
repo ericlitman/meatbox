@@ -20,10 +20,7 @@ enum LocalInstallation {
         let accountId: AccountId?
     }
 
-    @MainActor static func install(
-        helper: MacServiceHelperController, enrollment: OwnerEnrollment
-    ) async throws -> ServerAccount? {
-        guard helper.available else { return nil }
+    @MainActor static func initialize(_ enrollment: OwnerEnrollment) async throws -> Bool {
         let binary = MacServiceHelperController.binary
         let input = Pipe()
         let output = Pipe()
@@ -39,8 +36,7 @@ enum LocalInstallation {
         let data = Data(first.utf8)
         let status = try JSONDecoder().decode(Status.self, from: data)
         if status.status == "external_listener" {
-            helper.external()
-            return nil
+            return false
         }
         if status.status == "proposal" {
             let proposal = try JSONDecoder().decode(Proposal.self, from: data)
@@ -55,30 +51,15 @@ enum LocalInstallation {
                   let receipt = try? JSONDecoder().decode(Status.self, from: Data(line.utf8)),
                   receipt.status == "committed", receipt.accountId == account.id
             else { throw PairingProblem.save }
-        } else if status.status != "already_initialized" {
-            return nil
         }
         await Task.detached { child.waitUntilExit() }.value
         guard child.terminationStatus == 0, let id = status.accountId else {
             throw PairingProblem.save
         }
-        guard try status.status == "proposal" || enrollment.hasPending(id) else { return nil }
-        UserDefaults.standard.set(id.stringValue, forKey: "managedAccount")
-        return try await connect(id, helper: helper, enrollment: enrollment)
-    }
-
-    @MainActor private static func connect(
-        _ id: AccountId, helper: MacServiceHelperController, enrollment: OwnerEnrollment
-    ) async throws -> ServerAccount {
-        await helper.start()
-        guard try await helper.waitUntilReady() != nil else {
-            throw PairingProblem.unreachable
+        if try enrollment.hasPending(id) {
+            UserDefaults.standard.set(id.stringValue, forKey: "managedAccount")
         }
-        let found = try await ServerDiscovery.discover(saved: [])
-        guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
-              try await enrollment.resume(local.account)
-        else { throw PairingProblem.changed }
-        return local.account
+        return true
     }
 
     static func skill(_ command: String, binary: URL) async throws {

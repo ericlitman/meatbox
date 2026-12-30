@@ -106,11 +106,11 @@ final class MacWorkspace {
                 let stopped = defaults.bool(forKey: "localServiceStopped")
                 let managed = defaults.string(forKey: "managedAccount")
                 let firstIsManaged = managed != nil && accounts.first?.id.stringValue == managed
-                let hasServerData = MacServiceHelperController.hasServerData
-                let retainedLocalData = accounts.isEmpty && hasServerData
+                let retainedLocalData = accounts.isEmpty
+                    && MacServiceHelperController.hasServerData
                 let currentBuild = MacServiceHelperController.currentBuild
                 let registeredBuild = defaults.string(forKey: "localServiceBuild")
-                if !stopped, firstIsManaged || retainedLocalData || helper.agentStatus == .enabled {
+                if !stopped, firstIsManaged || helper.agentStatus == .enabled {
                     await checkLocalHealth()
                     let agentRunning = await helper.isAgentRunning()
                     let loopbackOccupied = await MacServiceHelperController
@@ -123,8 +123,8 @@ final class MacWorkspace {
                         status: helper.agentStatus, agentRunning: agentRunning,
                         stoppedByUser: stopped, portOccupied: portOccupied,
                         managesFirstAccount: firstIsManaged,
-                        needsLocalSetup: accounts.isEmpty && !hasServerData,
-                        retainedLocalData: retainedLocalData,
+                        needsLocalSetup: accounts.isEmpty
+                            && !MacServiceHelperController.hasServerData,
                         registeredBuild: registeredBuild, currentBuild: currentBuild
                     )
                     await helper.perform(action)

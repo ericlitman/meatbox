@@ -28,14 +28,12 @@
             portOccupied: Bool,
             managesFirstAccount: Bool,
             needsLocalSetup: Bool,
-            retainedLocalData: Bool = false,
             registeredBuild: String?,
             currentBuild: String?
         ) -> LaunchAction {
             guard !stoppedByUser else { return .none }
             let externalServer = portOccupied && !agentRunning
             guard !externalServer else { return .none }
-            let shouldStart = !needsLocalSetup && (managesFirstAccount || retainedLocalData)
             if status == .enabled {
                 if needsLocalSetup {
                     return .unregister
@@ -43,9 +41,9 @@
                 if let currentBuild, !currentBuild.isEmpty, registeredBuild != currentBuild {
                     return .reregister
                 }
-                return !portOccupied && shouldStart ? .start : .none
+                return !portOccupied && managesFirstAccount ? .start : .none
             }
-            return shouldStart ? .start : .none
+            return managesFirstAccount ? .start : .none
         }
     }
 #endif
