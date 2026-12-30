@@ -762,7 +762,7 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
               osVersion: "27.3.1",
               deviceModel: "iPhone19_4",
               email: "private-tester@synthetic.example",
-              comment: "Contact private-tester@synthetic.example for logs",
+              comment: "reach me at qa@bücher.example or private-tester@synthetic.example",
             },
             relationships: { build: { data: { type: "builds", id: "build-27" } } },
           },
@@ -837,7 +837,7 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
     assert.equal(ev.properties.termination_reason, "RUNNINGBOARD 0xdead10cc");
     assert.equal(ev.properties.exception_type, "EXC_CRASH (SIGKILL)");
     assert.equal(ev.properties.source, "testflight");
-    assert.equal(ev.properties.tester_comment.includes("private-tester@synthetic.example"), false);
+    assert.equal(ev.properties.tester_comment, "reach me at [redacted-email] or [redacted-email]");
     assert.equal(JSON.stringify(ev).includes("private-tester@synthetic.example"), false);
 
     const packet1 = JSON.parse(first.stdout);

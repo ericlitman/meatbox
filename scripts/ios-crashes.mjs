@@ -22,7 +22,8 @@ const IN_APP_IMAGES = new Set(["MeatboxiOS", "MeatboxNotificationService", "Meat
 const ACTIVE_LINEAR_STATE_TYPES = new Set(["triage", "backlog", "unstarted", "started"]);
 const VALID_RESOURCE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const VALID_LINEAR_ID_RE = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const EMAIL_RE = /\S*@\S*/g;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const STATE_TOP_KEYS = ["app", "fingerprints", "submissions", "version"];
 const LOCK_TOP_KEYS = ["app", "createdAt", "pid"];
 const RECLAIM_LOCK_TOP_KEYS = ["app", "createdAt", "pid", "role"];
@@ -125,12 +126,12 @@ function scrubEmails(text, explicitEmail) {
   if (typeof text !== "string") {
     return null;
   }
-  let cleaned = text.replace(EMAIL_RE, "[redacted-email]");
+  let cleaned = text;
   if (typeof explicitEmail === "string" && explicitEmail.trim().length > 0) {
     const escaped = explicitEmail.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    cleaned = cleaned.replace(new RegExp(escaped, "gi"), "[redacted-email]");
+    cleaned = cleaned.replace(new RegExp(`\\S*${escaped}\\S*`, "gi"), "[redacted-email]");
   }
-  return cleaned;
+  return cleaned.replace(EMAIL_RE, "[redacted-email]");
 }
 
 function clipText(text, maxChars) {
@@ -1411,7 +1412,8 @@ function parseOriginUrl(rawBase, label) {
   } catch {
     throw new Error(`Invalid ${label}`);
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+  const isLoopbackHttp = parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname);
+  if (parsed.protocol !== "https:" && !isLoopbackHttp) {
     throw new Error(`Invalid ${label} protocol`);
   }
   return parsed;
