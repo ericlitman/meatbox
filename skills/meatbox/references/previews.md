@@ -51,6 +51,40 @@ Without T3 Code, or when T3 has no default model, make the draft yourself. If th
 signed out or out of quota, do not switch to another account, provider or model. Use the pinned
 Before instead.
 
+### iOS and macOS SwiftUI previews
+
+On an Apple Silicon Mac where `swapify` is installed, use Swapify in the throwaway draft checkout
+for both initial Before/After drafts and mark redraws on iOS (26 or later) and macOS SwiftUI apps.
+
+1. Before first launch, configure the draft checkout to load synthetic or fixture data. For apps
+   that store local accounts or credentials, isolate storage too (for example, with a throwaway
+   bundle ID). Swapify cannot pass custom launch arguments and builds macOS Debug previews with App
+   Sandbox and hardened runtime disabled via `ENABLE_APP_SANDBOX=NO` (if a target instead sets
+   `com.apple.security.app-sandbox` directly in its `.entitlements` file, disable it in the
+   throwaway checkout or fall back to normal `xcodebuild`).
+2. In the folder containing the `.xcodeproj` or `.xcworkspace`, run:
+
+   ```sh
+   swapify init --no-agents
+   ```
+
+   Pass `--scheme <name>` or `--project <path>` when several exist.
+3. Launch the target app:
+   - iOS simulator: `swapify run`
+   - Connected iPhone: `swapify run --device`
+   - macOS app: `swapify run --mac`
+4. Capture the Before frame with `swapify screenshot`. Pass `--full` for the whole simulator or
+   iPhone screen; macOS captures the app window either way.
+5. Edit Swift files and run `swapify reload <file>` (which reloads and captures a screenshot unless
+   `--no-snapshot` is passed), or capture After with `swapify screenshot`.
+
+Capture Before and After with the same method, and recapture both if you switch capture methods.
+
+After a type memory-layout change, a refused reload, or a crash, run `swapify run` (with `--device`
+or `--mac` as appropriate) again or perform a normal `xcodebuild` build and capture. Fall back to a
+normal `xcodebuild` build and capture whenever `swapify` is missing, unsupported, or failing (for
+example, on symlinked source files).
+
 ## Off, or no draft possible: pin the Before
 
 Draw numbered pins on the Before image where the change goes. Attach it once in

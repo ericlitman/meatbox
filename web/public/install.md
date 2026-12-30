@@ -42,3 +42,18 @@ meatbox install
 
 For owner credentials, iPhone or iPad pairing, and a reachable HTTPS address, follow the
 [self-hosting guide](https://github.com/ericlitman/meatbox/blob/main/docs/self-hosting.md).
+
+## Fast iOS and macOS UI previews with Swapify (optional)
+
+On an Apple Silicon Mac with Xcode 26 or later, you can optionally install
+[Swapify](https://github.com/tornikegomareli/swapify) if you preview iOS (26 or later) or macOS
+SwiftUI apps:
+
+```sh
+brew tap tornikegomareli/swapify https://github.com/tornikegomareli/swapify
+brew install tornikegomareli/swapify/swapify
+```
+
+Swapify gives you ~2s live reloads and screenshots for Before/After UI previews and mark redraws
+on iOS simulators, iPhones, and macOS apps. Swapify is optional; Meatbox works without it using
+normal builds.
