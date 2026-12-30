@@ -9,7 +9,21 @@ extension MacWorkspace {
         setup.verified = owner == nil ? nil : current
     }
 
-    func discover() async throws {
+    var userIntervened: Bool {
+        joining || switching || current != nil
+            || setup.inProgress
+            || coordinator?.panel.surface.page == .pairing
+    }
+
+    func markManagedIfOwned(_ account: ServerAccount) async {
+        if await helper.serves(account) {
+            UserDefaults.standard.set(account.id.stringValue, forKey: "managedAccount")
+        }
+    }
+
+    func discover(recoveringLocalData: Bool = false) async throws {
+        let localReady = try await waitForLocalServiceIfRecovering(recoveringLocalData)
+        guard !recoveringLocalData || !userIntervened else { return }
         await t3Integration.discover()
         let known = try await ServerDiscovery.discover(
             saved: accounts, additionalEndpoints: t3Integration.discovered
@@ -19,15 +33,56 @@ extension MacWorkspace {
             show(known)
         }
         async let chooser: Void = scanning ? refreshServers() : ()
-        guard !joining, current == nil else { return try await chooser }
+        guard !userIntervened else { return try await chooser }
         let owner = try await enrollment.automatic(known, device: Self.deviceLabel)
-        guard !joining, current == nil else { return try await chooser }
+        guard !userIntervened else { return try await chooser }
         if let owner {
-            try await activate(owner, setupOwned: true)
+            try await finishAutomaticDiscovery(owner, recoveringLocalData: recoveringLocalData)
+        } else if recoveringLocalData {
+            if !localReady, message == nil {
+                message = UserDefaults.standard.bool(forKey: "localServiceStopped")
+                    ? "Start the local service in Settings to use this Mac."
+                    : helper.problemMessage
+            }
+            coordinator?.panel.visit(.setup)
         } else if known.isEmpty {
             try await installLocal(automatic: true)
         }
         try await chooser
+    }
+
+    private func waitForLocalServiceIfRecovering(_ recovering: Bool) async throws -> Bool {
+        guard recovering else { return false }
+        if helper.running {
+            let status = try await helper.waitUntilReady()
+            setLocalHealth(status)
+            return status != nil
+        }
+        setLocalHealth(nil)
+        return false
+    }
+
+    private func finishAutomaticDiscovery(
+        _ owner: ServerAccount, recoveringLocalData: Bool
+    ) async throws {
+        let isLocal = if recoveringLocalData {
+            await helper.serves(owner)
+        } else {
+            false
+        }
+        guard !userIntervened else { return }
+        try await activate(owner, setupOwned: !isLocal)
+        if isLocal {
+            UserDefaults.standard.set(owner.id.stringValue, forKey: "managedAccount")
+            await refresh()
+            let canOpenInbox = current == owner && !joining && !switching && !setup.inProgress
+                && coordinator?.panel.surface.page != .pairing
+            if canOpenInbox {
+                coordinator?.panel.visit(.inbox)
+            }
+        } else if recoveringLocalData {
+            coordinator?.panel.visit(.setup)
+        }
     }
 
     func installLocal(automatic: Bool = false) async throws {
@@ -35,6 +90,10 @@ extension MacWorkspace {
         if UserDefaults.standard.bool(forKey: "localServiceStopped") {
             message = "Start the local service in Settings to use this Mac."
             throw PairingProblem.unreachable
+        }
+        if !automatic, MacServiceHelperController.hasServerData {
+            try await recoverLocalOnContinue()
+            return
         }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
         if local != nil {
@@ -50,10 +109,47 @@ extension MacWorkspace {
             return
         }
         guard let local, !joining, local.matches(discoveredServers) else {
-            message = helper.description
+            message = helper.problemMessage
             throw PairingProblem.unreachable
         }
         try await activate(local, setupOwned: true)
+    }
+
+    private func recoverLocalOnContinue() async throws {
+        if !helper.running {
+            let occupied = await MacServiceHelperController.isLoopbackPort7420Occupied()
+            if occupied, await !helper.isOwnedServiceRunning() {
+                helper.markExternal()
+                message = helper.problemMessage
+                throw PairingProblem.unreachable
+            }
+            await helper.start()
+        }
+        guard let status = try await helper.waitUntilReady() else {
+            message = helper.problemMessage
+            throw PairingProblem.unreachable
+        }
+        setLocalHealth(status)
+        let known = try await ServerDiscovery.discover(
+            saved: accounts, additionalEndpoints: t3Integration.discovered
+        )
+        show(known)
+        var foundLocal = false
+        for candidate in known where !candidate.pinConflict {
+            guard await helper.serves(candidate.account) else { continue }
+            foundLocal = true
+            guard let owner = try await enrollment.signIn(
+                candidate.account, among: known, device: Self.deviceLabel
+            ) else { break }
+            try Task.checkCancellation()
+            try await activate(owner, setupOwned: true)
+            UserDefaults.standard.set(owner.id.stringValue, forKey: "managedAccount")
+            return
+        }
+        if !foundLocal, message == nil {
+            message = helper.problemMessage
+        }
+        throw PairingProblem.unreachable
     }
 
     private func refreshServers() async throws {

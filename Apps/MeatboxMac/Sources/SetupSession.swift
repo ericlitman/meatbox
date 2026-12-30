@@ -248,6 +248,7 @@ extension SetupSession {
                     }
                 code = nil
             }
+            await workspace.markManagedIfOwned(account)
         }
     }
 

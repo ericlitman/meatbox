@@ -30,6 +30,7 @@
             let registered: String?
             let current: String?
             var needsLocalSetup = false
+            var retainedLocalData = false
             let expected: MacServiceHelperRegistration.LaunchAction
         }
 
@@ -63,6 +64,18 @@
             .init(status: .enabled, agentRunning: true, stopped: false, occupied: true,
                   manages: false, registered: nil, current: "2", needsLocalSetup: true,
                   expected: .unregister),
+            .init(status: .notRegistered, agentRunning: false, stopped: false, occupied: false,
+                  manages: false, registered: nil, current: "1", retainedLocalData: true,
+                  expected: .start),
+            .init(status: .enabled, agentRunning: false, stopped: false, occupied: false,
+                  manages: false, registered: "1", current: "1", retainedLocalData: true,
+                  expected: .start),
+            .init(status: .notRegistered, agentRunning: false, stopped: true, occupied: false,
+                  manages: false, registered: nil, current: "1", retainedLocalData: true,
+                  expected: .none),
+            .init(status: .notRegistered, agentRunning: false, stopped: false, occupied: true,
+                  manages: false, registered: nil, current: "1", retainedLocalData: true,
+                  expected: .none),
         ]
 
         @Test(arguments: launchCases)
@@ -71,6 +84,7 @@
                 status: item.status, agentRunning: item.agentRunning,
                 stoppedByUser: item.stopped, portOccupied: item.occupied,
                 managesFirstAccount: item.manages, needsLocalSetup: item.needsLocalSetup,
+                retainedLocalData: item.retainedLocalData,
                 registeredBuild: item.registered, currentBuild: item.current
             ) == item.expected)
         }

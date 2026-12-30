@@ -107,9 +107,11 @@ final class MacWorkspace {
                 let stopped = defaults.bool(forKey: "localServiceStopped")
                 let managed = defaults.string(forKey: "managedAccount")
                 let firstIsManaged = managed != nil && accounts.first?.id.stringValue == managed
+                let hasServerData = MacServiceHelperController.hasServerData
+                let retainedLocalData = accounts.isEmpty && hasServerData
                 let currentBuild = MacServiceHelperController.currentBuild
                 let registeredBuild = defaults.string(forKey: "localServiceBuild")
-                if !stopped, firstIsManaged || helper.agentStatus == .enabled {
+                if !stopped, firstIsManaged || retainedLocalData || helper.agentStatus == .enabled {
                     await checkLocalHealth()
                     let agentRunning = await helper.isAgentRunning()
                     let loopbackOccupied = await MacServiceHelperController
@@ -122,8 +124,8 @@ final class MacWorkspace {
                         status: helper.agentStatus, agentRunning: agentRunning,
                         stoppedByUser: stopped, portOccupied: portOccupied,
                         managesFirstAccount: firstIsManaged,
-                        needsLocalSetup: accounts.isEmpty
-                            && !MacServiceHelperController.hasServerData,
+                        needsLocalSetup: accounts.isEmpty && !hasServerData,
+                        retainedLocalData: retainedLocalData,
                         registeredBuild: registeredBuild, currentBuild: currentBuild
                     )
                     await helper.perform(action)
@@ -132,18 +134,31 @@ final class MacWorkspace {
                 if let first = accounts.first {
                     try await activate(first)
                 } else {
-                    startCloudBridge()
-                    coordinator?.panel.visit(.setup)
-                    let discovery = Task { try await discover() }
-                    bootstrap = discovery
-                    defer { bootstrap = nil }
-                    try await discovery.value
+                    try await startWithoutSavedAccount(retainedLocalData: retainedLocalData)
                 }
             }
         } catch {
             if message == nil {
                 message = (error as? PairingProblem)?.message ?? error.localizedDescription
             }
+        }
+    }
+
+    private func startWithoutSavedAccount(retainedLocalData: Bool) async throws {
+        startCloudBridge()
+        if !retainedLocalData {
+            coordinator?.panel.visit(.setup)
+        }
+        let discovery = Task { try await discover(recoveringLocalData: retainedLocalData) }
+        bootstrap = discovery
+        defer { bootstrap = nil }
+        do {
+            try await discovery.value
+        } catch {
+            if !(error is CancellationError), retainedLocalData, !userIntervened {
+                coordinator?.panel.visit(.setup)
+            }
+            throw error
         }
     }
 
@@ -168,6 +183,9 @@ final class MacWorkspace {
                 }
             }
             guard self.store === store else { return false }
+            if refreshed, setup.verified != current {
+                Task { await verifyOwner() }
+            }
             await reconcileEndpoint()
             guard self.store === store else { return false }
             do { try reloadReviews() } catch { report(error) }
@@ -276,6 +294,11 @@ extension MacWorkspace {
         let check = healthChecks
         let status = try? await MeatboxRuntime.fetchHealth()
         guard check == healthChecks else { return }
+        health = status
+    }
+
+    func setLocalHealth(_ status: MeatboxRuntime.LocalHealth?) {
+        healthChecks += 1
         health = status
     }
 

@@ -271,6 +271,62 @@ extension MacServiceHelperController {
         )
     }
 
+    var problemMessage: String {
+        switch state {
+        case .externalServer:
+            "Another service is using port 7420."
+        case let .failed(message):
+            message
+        case .stopped, .starting, .background, .foreground:
+            available
+                ? PairingProblem.unreachable.message
+                : "This build doesn’t include the local service."
+        }
+    }
+
+    func isOwnedServiceRunning() async -> Bool {
+        if let process {
+            return process.isRunning
+        }
+        guard state == .background else { return false }
+        return await isAgentRunning()
+    }
+
+    func waitUntilReady(
+        timeout: Duration = .seconds(10)
+    ) async throws -> MeatboxRuntime.LocalHealth? {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while running {
+            try Task.checkCancellation()
+            let remaining = clock.now.duration(to: deadline)
+            guard remaining > .zero else { return nil }
+            let seconds = Double(remaining.components.seconds)
+                + Double(remaining.components.attoseconds) / 1e18
+            if await isOwnedServiceRunning() {
+                if let status = try? await MeatboxRuntime.fetchHealth(timeout: min(seconds, 2)) {
+                    return await isOwnedServiceRunning() ? status : nil
+                }
+            }
+            guard running else { return nil }
+            let left = clock.now.duration(to: deadline)
+            guard left > .zero else { return nil }
+            try await Task.sleep(for: min(.milliseconds(150), left))
+        }
+        return nil
+    }
+
+    func serves(_ account: ServerAccount) async -> Bool {
+        guard Self.hasServerData, await isOwnedServiceRunning(),
+              let loopback = URL(string: MeatboxRuntime.defaultEndpoint),
+              let client = try? HTTPInboxTransport(endpoint: loopback)
+        else { return false }
+        let matched = await (try? client.serves(account)) == true
+        await client.stop()
+        guard matched else { return false }
+        return await isOwnedServiceRunning()
+    }
+
     func perform(_ action: MacServiceHelperRegistration.LaunchAction) async {
         switch action {
         case .none:

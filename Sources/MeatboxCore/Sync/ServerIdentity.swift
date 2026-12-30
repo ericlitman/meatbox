@@ -90,6 +90,13 @@ public extension HTTPInboxTransport {
         }
         return identity
     }
+
+    func serves(_ expected: ServerAccount) async throws -> Bool {
+        let fetched = try await fetchIdentity()
+        guard let identity = try? fetched.reply.verify(fetched.nonce, at: expected.endpoint)
+        else { return false }
+        return identity.id == expected.id && identity.key == expected.key
+    }
 }
 
 public extension HTTPInboxTransport {

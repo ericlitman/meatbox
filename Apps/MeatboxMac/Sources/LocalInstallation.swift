@@ -71,17 +71,14 @@ enum LocalInstallation {
         _ id: AccountId, helper: MacServiceHelperController, enrollment: OwnerEnrollment
     ) async throws -> ServerAccount {
         await helper.start()
-        while helper.running {
-            if await (try? MeatboxRuntime.fetchHealth()) != nil {
-                let found = try await ServerDiscovery.discover(saved: [])
-                guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
-                      try await enrollment.resume(local.account)
-                else { throw PairingProblem.changed }
-                return local.account
-            }
-            try await Task.sleep(for: .seconds(1))
+        guard try await helper.waitUntilReady() != nil else {
+            throw PairingProblem.unreachable
         }
-        throw PairingProblem.unreachable
+        let found = try await ServerDiscovery.discover(saved: [])
+        guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
+              try await enrollment.resume(local.account)
+        else { throw PairingProblem.changed }
+        return local.account
     }
 
     static func skill(_ command: String, binary: URL) async throws {
