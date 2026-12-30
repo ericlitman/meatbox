@@ -57,11 +57,12 @@ On an Apple Silicon Mac where `swapify` is installed, use Swapify in the throwaw
 for both initial Before/After drafts and mark redraws on iOS (26 or later) and macOS SwiftUI apps.
 
 1. Before first launch, configure the draft checkout to load synthetic or fixture data. For apps
-   that store local accounts or credentials, isolate storage too (for example, with a throwaway
-   bundle ID). Swapify cannot pass custom launch arguments and builds macOS Debug previews with App
-   Sandbox and hardened runtime disabled via `ENABLE_APP_SANDBOX=NO` (if a target instead sets
-   `com.apple.security.app-sandbox` directly in its `.entitlements` file, disable it in the
-   throwaway checkout or fall back to normal `xcodebuild`).
+   that store local accounts or credentials, isolate storage too. A new bundle ID alone does not
+   separate App Groups or shared keychain groups. Swapify cannot pass custom launch arguments and
+   builds macOS Debug previews with App Sandbox and hardened runtime disabled via
+   `ENABLE_APP_SANDBOX=NO` (if a target instead sets `com.apple.security.app-sandbox` directly in
+   its `.entitlements` file, disable it in the throwaway checkout or fall back to normal
+   `xcodebuild`).
 2. In the folder containing the `.xcodeproj` or `.xcworkspace`, run:
 
    ```sh
@@ -73,12 +74,14 @@ for both initial Before/After drafts and mark redraws on iOS (26 or later) and m
    - iOS simulator that you leased or booted: `swapify run --udid <simulator-udid>`
    - Connected iPhone: `swapify run --device`
    - macOS app: `swapify run --mac`
-4. Capture the Before frame with `swapify screenshot`. Pass `--full` for the whole simulator or
-   iPhone screen; macOS captures the app window either way.
+4. For the first draft, capture the Before frame with `swapify screenshot`. Pass `--full` for the
+   whole simulator or iPhone screen; macOS captures the app window either way. For a redraw, reuse
+   the saved original Before.
 5. Edit Swift files and run `swapify reload <file>` (which reloads and captures a screenshot unless
    `--no-snapshot` is passed), or capture After with `swapify screenshot`.
 
-Capture Before and After with the same method, and recapture both if you switch capture methods.
+Capture Before and After with the same method. If you switch capture methods, recapture both, with
+Before from the app's code without any draft change.
 
 After a type memory-layout change, a refused reload, or a crash, repeat the same launch command,
 including `--udid`, `--device` or `--mac`, or perform a normal `xcodebuild` build and capture. Fall
