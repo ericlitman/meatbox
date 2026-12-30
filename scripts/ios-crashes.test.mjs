@@ -697,7 +697,7 @@ test("fetch subprocess is read-only, omits project token and email, and writes n
               osVersion: "27.3.1",
               deviceModel: "iPhone19_4",
               email: "tester@synthetic.example",
-              comment: "Crashed for tester@synthetic.example and backup@synthetic.example",
+              comment: "SYNTHETIC_FETCH_COMMENT_SENTINEL",
             },
             relationships: { build: { data: { type: "builds", id: "build-27" } } },
           },
@@ -725,7 +725,7 @@ test("fetch subprocess is read-only, omits project token and email, and writes n
     assert.equal(res.stdout.includes(SYNTHETIC_POSTHOG_TOKEN), false);
     assert.equal(res.stdout.includes(SYNTHETIC_OTHER_POSTHOG_TOKEN), false);
     assert.equal(res.stdout.includes("tester@synthetic.example"), false);
-    assert.equal(res.stdout.includes("backup@synthetic.example"), false);
+    assert.equal(res.stdout.includes("SYNTHETIC_FETCH_COMMENT_SENTINEL"), false);
 
     const parsed = JSON.parse(res.stdout);
     assert.equal(parsed.submissionId, "SYNTH_FETCH_1");
@@ -743,7 +743,7 @@ test("fetch subprocess is read-only, omits project token and email, and writes n
   }
 });
 
-test("ingest captures to PostHog with exact token selection, scrubs emails, sets private permissions, replays idempotently, and handles PostHog resolve", async () => {
+test("ingest captures to PostHog with exact token selection, omits tester email and comment, sets private permissions, replays idempotently, and handles PostHog resolve", async () => {
   const tempHome = makeTempDir();
   const capturedEvents = [];
   let resolveMode = "found";
@@ -762,7 +762,7 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
               osVersion: "27.3.1",
               deviceModel: "iPhone19_4",
               email: "private-tester@synthetic.example",
-              comment: "reach me at qa@bücher.example or private-tester@synthetic.example",
+              comment: "SYNTHETIC_INGEST_COMMENT_SENTINEL",
             },
             relationships: { build: { data: { type: "builds", id: "build-27" } } },
           },
@@ -818,6 +818,7 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
     const first = await runCliSubprocess(["ingest", "SYNTH_INGEST_1"], env);
     assert.equal(first.code, 0, first.stderr);
     assert.equal(first.stdout.includes("private-tester@synthetic.example"), false);
+    assert.equal(first.stdout.includes("SYNTHETIC_INGEST_COMMENT_SENTINEL"), false);
     assert.equal(capturedEvents.length, 1);
 
     const ev = capturedEvents[0];
@@ -837,8 +838,9 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
     assert.equal(ev.properties.termination_reason, "RUNNINGBOARD 0xdead10cc");
     assert.equal(ev.properties.exception_type, "EXC_CRASH (SIGKILL)");
     assert.equal(ev.properties.source, "testflight");
-    assert.equal(ev.properties.tester_comment, "reach me at [redacted-email] or [redacted-email]");
+    assert.equal("tester_comment" in ev.properties, false);
     assert.equal(JSON.stringify(ev).includes("private-tester@synthetic.example"), false);
+    assert.equal(JSON.stringify(ev).includes("SYNTHETIC_INGEST_COMMENT_SENTINEL"), false);
 
     const packet1 = JSON.parse(first.stdout);
     assert.equal(packet1.replayed, false);
@@ -857,6 +859,7 @@ test("ingest captures to PostHog with exact token selection, scrubs emails, sets
     assert.equal(fs.statSync(statePath).mode & 0o777, 0o600);
     assert.equal(fs.statSync(logPath).mode & 0o777, 0o600);
     assert.equal(fs.readFileSync(statePath, "utf8").includes("private-tester@synthetic.example"), false);
+    assert.equal(fs.readFileSync(statePath, "utf8").includes("SYNTHETIC_INGEST_COMMENT_SENTINEL"), false);
 
     ascLog = SAMPLE_SWIFT_CRASH_TEXT;
     resolveMode = "not_found";

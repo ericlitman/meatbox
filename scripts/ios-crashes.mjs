@@ -22,7 +22,6 @@ const IN_APP_IMAGES = new Set(["MeatboxiOS", "MeatboxNotificationService", "Meat
 const ACTIVE_LINEAR_STATE_TYPES = new Set(["triage", "backlog", "unstarted", "started"]);
 const VALID_RESOURCE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const VALID_LINEAR_ID_RE = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
-const EMAIL_RE = /\S*@\S*/g;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const STATE_TOP_KEYS = ["app", "fingerprints", "submissions", "version"];
 const LOCK_TOP_KEYS = ["app", "createdAt", "pid"];
@@ -120,18 +119,6 @@ function deterministicUuid(seed) {
 
 function deterministicDistinctId(submissionId) {
   return `tf_crash_${sha256Hex(`meatbox-ios-crash:distinct:${submissionId}`).slice(0, 24)}`;
-}
-
-function scrubEmails(text, explicitEmail) {
-  if (typeof text !== "string") {
-    return null;
-  }
-  let cleaned = text;
-  if (typeof explicitEmail === "string" && explicitEmail.trim().length > 0) {
-    const escaped = explicitEmail.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    cleaned = cleaned.replace(new RegExp(`\\S*${escaped}\\S*`, "gi"), "[redacted-email]");
-  }
-  return cleaned.replace(EMAIL_RE, "[redacted-email]");
 }
 
 function clipText(text, maxChars) {
@@ -1544,7 +1531,6 @@ function buildPostHogExceptionEvent({
   const timestamp = parsedCrash.crashedAt || normalizeAppleTimestamp(attrs.createdDate) || null;
   const distinctId = deterministicDistinctId(submissionId);
   const uuid = deterministicUuid(`meatbox-ios-crash:event:${submissionId}`);
-  const testerComment = scrubEmails(attrs.comment ?? null, attrs.email ?? null);
   const appBuild = parsedCrash.appBuild || submission.buildVersion || null;
   const deviceModel = parsedCrash.hardwareModel || attrs.deviceModel || null;
   const osVersion = parsedCrash.osVersion || attrs.osVersion || null;
@@ -1617,7 +1603,6 @@ function buildPostHogExceptionEvent({
     process: parsedCrash.process,
     termination_reason: parsedCrash.terminationReason,
     exception_type: parsedCrash.exceptionType,
-    tester_comment: testerComment,
     crashed_at: parsedCrash.crashedAt,
     submitted_at: normalizeAppleTimestamp(attrs.createdDate) || null,
     source: "testflight",
@@ -1669,7 +1654,6 @@ async function fetchSubmissionAndLog({ submissionId, env, fetchImpl }) {
 
   const fingerprintInfo = computeCrashFingerprint(parsedCrash);
   const attrs = isPlainObject(subData.attributes) ? subData.attributes : {};
-  const testerComment = scrubEmails(attrs.comment ?? null, attrs.email ?? null);
   const submittedAt = normalizeAppleTimestamp(attrs.createdDate) || null;
 
   return {
@@ -1679,7 +1663,6 @@ async function fetchSubmissionAndLog({ submissionId, env, fetchImpl }) {
       buildVersion,
     },
     submittedAt,
-    testerComment,
     rawLog,
     parsedCrash,
     fingerprintInfo,
@@ -1937,7 +1920,6 @@ export async function fetchSubmission(submissionId, options = {}) {
     appBuild: fetched.parsedCrash.appBuild,
     deviceModel: fetched.parsedCrash.hardwareModel || fetched.submission.attributes.deviceModel || null,
     osVersion: fetched.parsedCrash.osVersion || fetched.submission.attributes.osVersion || null,
-    testerComment: fetched.testerComment,
     crash: fetched.parsedCrash,
     fingerprint: fetched.fingerprintInfo.fingerprint,
     issueName: fetched.fingerprintInfo.issueName,
@@ -2183,7 +2165,6 @@ export async function ingestSubmission(submissionId, options = {}) {
       process: fetched.parsedCrash.process,
       exceptionType: fetched.parsedCrash.exceptionType,
       terminationReason: fetched.parsedCrash.terminationReason,
-      testerComment: fetched.testerComment,
       crashedAt: fetched.parsedCrash.crashedAt,
       submittedAt: fetched.submittedAt,
       incidentId: fetched.parsedCrash.incidentId,

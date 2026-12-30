@@ -7,7 +7,7 @@
 - The iOS app (`MeatboxiOS`, `MeatboxNotificationService`, `MeatboxWidgets`) includes zero third-party analytics or crash SDKs.
 - `web/public/privacy/index.html` remains unchanged.
 - Crash collection runs server-side against App Store Connect TestFlight crash submissions.
-- PostHog capture sets `$process_person_profile: false`, uses a deterministic `distinct_id` never derived from tester email, omits tester `email` everywhere (stdout, `state.json`, and PostHog payloads), and scrubs email addresses from `tester_comment`.
+- PostHog capture sets `$process_person_profile: false`, uses a deterministic `distinct_id` never derived from tester email, and omits tester `email` and `comment` fields from stdout, `state.json`, and PostHog payloads (tester comments remain in App Store Connect).
 - Raw crash logs stay local under `~/.local/share/meatbox-crashes/logs/` (`0700` directories, `0600` files) and are never uploaded.
 
 ## Secrets and environment (`<secrets-env>`)
