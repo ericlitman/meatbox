@@ -490,9 +490,6 @@ export function buildFingerprint(parsed) {
     if (clean && inAppSymbols[inAppSymbols.length - 1] !== clean) {
       inAppSymbols.push(clean);
     }
-    if (inAppSymbols.length >= 5) {
-      break;
-    }
   }
 
   if (inAppSymbols.length > 0) {

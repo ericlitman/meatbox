@@ -449,6 +449,33 @@ test('fingerprinting is deterministic across dynamic fields and groups Swift cra
   assert.ok(meta.issueDescription.length <= 255);
 });
 
+test('buildFingerprint distinguishes stacks differing after five in-app symbols and collapses consecutive duplicates', () => {
+  const makeDeepParsed = (tailSymbol) => ({
+    process: 'MeatboxiOS',
+    exceptionType: 'EXC_BREAKPOINT (SIGTRAP)',
+    terminationReason: 'SIGNAL 5 Trace/BPT trap: 5',
+    frames: [
+      { in_app: true, symbol: 'FrameA.step() + 12' },
+      { in_app: true, symbol: 'FrameA.step() + 24' },
+      { in_app: true, symbol: 'FrameB.step() + 8' },
+      { in_app: true, symbol: 'FrameC.step() + 16' },
+      { in_app: true, symbol: 'FrameD.step() + 20' },
+      { in_app: true, symbol: 'FrameE.step() + 28' },
+      { in_app: true, symbol: `${tailSymbol} + 32` },
+    ],
+  });
+
+  const fpF = buildFingerprint(makeDeepParsed('FrameF.step()'));
+  const fpG = buildFingerprint(makeDeepParsed('FrameG.step()'));
+  const expectedPrefix =
+    'ios-crash:MeatboxiOS:EXC_BREAKPOINT (SIGTRAP):' +
+    'FrameA.step() > FrameB.step() > FrameC.step() > FrameD.step() > FrameE.step()';
+
+  assert.equal(fpF, `${expectedPrefix} > FrameF.step()`);
+  assert.equal(fpG, `${expectedPrefix} > FrameG.step()`);
+  assert.notEqual(fpF, fpG);
+});
+
 test('PostHog payload ignores POSTHOG_PROJECT_TOKEN, omits email, and satisfies manual frame contract', () => {
   const parsed = parseAppleCrashLog(makeRunningboardTextCrash());
   const payload = buildPostHogExceptionPayload({
