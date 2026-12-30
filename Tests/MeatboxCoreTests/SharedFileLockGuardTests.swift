@@ -49,7 +49,7 @@ struct SharedFileLockGuardTests {
         let waiter = startWaitingLock(at: contendedLock, gate: gate)
 
         let drainDone = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             gate.expireAndDrain()
             drainDone.signal()
         }
@@ -96,7 +96,7 @@ struct SharedFileLockGuardTests {
         let wrote = OSAllocatedUnfairLock(initialState: false)
         let nestedError = OSAllocatedUnfairLock<SharedFileLockError?>(initialState: nil)
         let outerDone = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             SharedFileLock.$scopedGate.withValue(gate) {
                 do {
                     try account.coordinated { wrote.withLock { $0 = true } }
@@ -109,7 +109,7 @@ struct SharedFileLockGuardTests {
         #expect(enteredOuter.wait(timeout: .now() + 2) == .success)
 
         let drainDone = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             gate.expireAndDrain()
             drainDone.signal()
         }
@@ -270,7 +270,7 @@ private func startHeldLock(
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
     let done = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         SharedFileLock.$scopedGate.withValue(gate) {
             try? SharedFileLock.withLock(at: lockFile) {
                 entered.signal()
@@ -294,7 +294,7 @@ private func startWaitingLock(at lockFile: URL, gate: BackgroundLockGate) -> Wai
     let done = DispatchSemaphore(value: 0)
     let ran = OSAllocatedUnfairLock(initialState: false)
     let error = OSAllocatedUnfairLock<SharedFileLockError?>(initialState: nil)
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         SharedFileLock.$scopedGate.withValue(gate) {
             started.signal()
             do {

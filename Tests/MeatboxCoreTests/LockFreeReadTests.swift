@@ -131,7 +131,7 @@ private func exerciseConcurrentDraftReads(
 ) throws {
     let stop = OSAllocatedUnfairLock(initialState: false)
     let writerDone = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         var step = 0
         while !stop.withLock({ $0 }) {
             step += 1
