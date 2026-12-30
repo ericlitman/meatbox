@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Observation
 #if canImport(FoundationModels)
@@ -9,12 +8,11 @@ public struct InboxSummaryInput: Equatable, Sendable {
     static let spendingAction = "Review the spending request"
     static let genericAction = "Review the request"
     static let instructions = """
-    Rewrite the supplied request as one plain-English sentence of at most 20 words \
-    stating what to decide or review, naming the options or subject as the request does. \
-    Add a detail only when the context states it. Start directly with the action, never \
-    with "You are asked to", "Summary", or "Summarize". Use only facts from the context, \
-    do not answer the question or pick an option, and do not include prices. Return only \
-    the sentence.
+    Rewrite the choice request as one short plain-English sentence stating what to decide and \
+    naming every option verbatim. Use only words from the question and options plus ordinary \
+    linking words such as decide, choose, whether, between, or, and, for, to, and the. Do not \
+    add details, pick an option, include prices, or start with "You are asked to", "Summary", \
+    or "Summarize". Return only the sentence.
     """
 
     let account: AccountId
@@ -24,102 +22,71 @@ public struct InboxSummaryInput: Equatable, Sendable {
     let prompt: String?
     let fallback: String
     let cacheKey: Data?
-    private let isBuildCheck: Bool
+    private let choiceOptions: [SummaryGrounding.ChoiceOption]
+    private let allowedWords: Set<String>
 
     init(_ row: PendingDecisionSummary, request: DecisionRequest) {
         account = row.accountId
         id = row.id
         revision = row.expectedRevision
-        isBuildCheck = row.kind == .buildCheck
         let action = Self.action(request)
-        let title = Self.clean(row.title)
+        let title = SummaryGrounding.singleLine(row.title)
         self.title = title
         if case let .permission(spec) = request.interaction {
-            let task = Self.clean(spec.action)
-            let vendor = Self.clean(spec.vendor)
-            let parts = task.localizedCaseInsensitiveContains(vendor) ? [task] : [task, vendor]
-            let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
-            fallback = request.blinded || line.isEmpty ? action : line
+            fallback = SummaryGrounding.permissionFallback(
+                spec, blinded: request.blinded, action: action
+            )
             prompt = nil
             cacheKey = nil
+            choiceOptions = []
+            allowedWords = []
             return
         }
-        let question = Self.detail(request.presentation.question, excluding: [title])
-        let summary = Self.detail(row.summary, excluding: [title, question])
-        fallback = summary ?? (request.blinded ? action : question ?? action)
-        var extraLines = [question.map { "Question: \($0)" }, summary].compactMap(\.self)
-        if !request.blinded {
-            func append(_ label: String, _ values: [String?], excluding: [String?] = []) {
-                let cleaned = values.compactMap { Self.detail($0, excluding: excluding) }
-                if !cleaned.isEmpty {
-                    extraLines.append("\(label): " + cleaned.joined(separator: ", "))
-                }
-            }
-            switch request.interaction {
-            case let .choice(spec): append("Options", spec.choices.map(\.label))
-            case let .buildCheck(spec): append("Checks", spec.checks.map(\.label))
-            case let .response(spec):
-                append("Hint", [spec.promptHint], excluding: [title, question])
-            case let .artifact(spec):
-                append("Changes", [spec.whatChanged], excluding: [title])
-            case .permission, .subset, .rank, .rate, .unknown: break
-            }
-            let replies = request.clarifications.compactMap { $0.reply?.text }.map(Self.clean)
-            extraLines += replies.filter { !$0.isEmpty }
+        if request.blinded {
+            fallback = action
+            prompt = nil
+            cacheKey = nil
+            choiceOptions = []
+            allowedWords = []
+            return
         }
-        let resolvedPrompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
-            .joined(separator: "\n")
-        prompt = resolvedPrompt
-        cacheKey = resolvedPrompt.map { prompt in
-            Self.digest([Self.instructions, row.accountId.stringValue, row.id.stringValue,
-                         String(row.expectedRevision), title, prompt,
-                         row.kind == .buildCheck ? "1" : "0"])
-        }
+        fallback = SummaryGrounding.groundedFallback(
+            title: title,
+            candidates: [request.presentation.question, request.presentation.lead, row.summary],
+            action: action
+        )
+        let model = SummaryGrounding.choiceModel(
+            row: row, request: request, title: title, instructions: Self.instructions
+        )
+        prompt = model?.prompt
+        cacheKey = model?.cacheKey
+        choiceOptions = model?.options ?? []
+        allowedWords = model?.allowedWords ?? []
     }
 
-    private static func digest(_ parts: [String]) -> Data {
-        var hasher = SHA256()
-        for part in parts {
-            let bytes = Data(part.utf8)
-            withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hasher.update(bufferPointer: $0) }
-            hasher.update(data: bytes)
+    func resolvedSummary(modelOutput: String?) -> String {
+        if let modelOutput, let accepted = acceptedSummary(from: modelOutput) {
+            return accepted
         }
-        return Data(hasher.finalize())
+        return fallback
     }
 
     func acceptedSummary(from response: String) -> String? {
-        var output = Self.clean(response)
-        let prefixes = ["summarize the request:", "summarize:", "summary:"]
-        if let prefix = prefixes.first(where: { output.lowercased().hasPrefix($0) }) {
-            output = Self.clean(String(output.dropFirst(prefix.count)))
-        }
-        guard !output.isEmpty, !output.lowercased().hasPrefix("summarize "),
-              output.caseInsensitiveCompare(title) != .orderedSame else { return nil }
-        if isBuildCheck {
-            let phrasedAsCheck = /^(?:check|verify|test|review|confirm)\b|\bwhether\b|\?$/
-                .ignoresCase()
-            guard output.contains(phrasedAsCheck) else { return nil }
-        }
+        guard prompt != nil, !choiceOptions.isEmpty else { return nil }
+        let output = SummaryGrounding.clean(response)
+        guard !output.isEmpty,
+              !SummaryGrounding.duplicates(output, title),
+              !SummaryGrounding.hasMetaPrefix(output),
+              SummaryGrounding.fitsThreeLines(output) else { return nil }
+        let outputTokens = SummaryGrounding.tokens(in: output)
+        guard !outputTokens.isEmpty else { return nil }
+        let outputWords = outputTokens.map(\.word)
+        guard SummaryGrounding.namesEveryOption(
+            choiceOptions, in: output, outputWords: outputWords
+        ),
+            SummaryGrounding.isGrounded(outputTokens, allowedWords: allowedWords)
+        else { return nil }
         return output
-    }
-
-    private static func clean(_ text: String) -> String {
-        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .replacing(/^(?:[-•*]\s+)+/, with: "").replacing(/\.+$/, with: "")
-        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”"), ("'", "'"), ("‘", "’")]
-        guard line.count > 1, pairs.contains(where: { line.first == $0.0 && line.last == $0.1 })
-        else { return line }
-        return String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-            .replacing(/\.+$/, with: "")
-    }
-
-    private static func detail(_ text: String?, excluding duplicates: [String?]) -> String? {
-        let line = clean(text ?? "")
-        guard !line.isEmpty else { return nil }
-        if duplicates.contains(where: { $0?.caseInsensitiveCompare(line) == .orderedSame }) {
-            return nil
-        }
-        return line
     }
 
     public enum StudyUnit {
@@ -228,8 +195,12 @@ public final class InboxRowSummaries {
     ) -> String? {
         guard row.section == .toAnswer else { return nil }
         guard let request else {
-            return row.kind == .permission ? InboxSummaryInput.spendingAction :
-                row.summary ?? InboxSummaryInput.genericAction
+            guard row.kind != .permission else { return InboxSummaryInput.spendingAction }
+            return SummaryGrounding.groundedFallback(
+                title: row.title,
+                candidates: [row.summary],
+                action: InboxSummaryInput.genericAction
+            )
         }
         let input = InboxSummaryInput(row, request: request)
         guard let key = input.cacheKey else { return input.fallback }
@@ -279,7 +250,8 @@ public final class InboxRowSummaries {
                 return rows.compactMap { row in
                     guard id == nil || row.id == id,
                           let request = try? store.request(for: row) else { return nil }
-                    return InboxSummaryInput(row, request: request)
+                    let input = InboxSummaryInput(row, request: request)
+                    return input.prompt != nil && input.cacheKey != nil ? input : nil
                 }
             }
         #endif
