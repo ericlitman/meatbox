@@ -49,7 +49,16 @@ final class MacSurface {
     var anchorIndex = 0
     var changed: RequestId?
     var stale = false
+    struct ConversationTarget {
+        let token: UUID
+        let requestId: RequestId
+        let canLaunch: Bool
+        let launching: Bool
+        let open: () -> Void
+    }
+
     var submit: (() -> Void)?
+    @ObservationIgnored var conversationTarget: ConversationTarget?
     var focused = false
     var cardFocus: MacCardFocus?
     var retrySave = false
@@ -199,6 +208,7 @@ final class MacSurface {
         }
         guard previous != selection else { return }
         submit = nil
+        conversationTarget = nil
         cardFocus = nil
         if let previous {
             if let revision = workspace.store?.cache.requests[previous]?.revision.revision {
@@ -232,6 +242,17 @@ final class MacSurface {
         highlight = nil
         detached = false
         retrySave = false
+    }
+
+    func setConversationTarget(_ target: ConversationTarget) {
+        guard selection == target.requestId else { return }
+        conversationTarget = target
+    }
+
+    func clearConversationTarget(token: UUID) {
+        if conversationTarget?.token == token {
+            conversationTarget = nil
+        }
     }
 
     func save() -> Bool {

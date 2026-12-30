@@ -88,4 +88,42 @@ struct MacShortcutActionTests {
     func choiceMatrix(_ item: ChoiceCase) {
         #expect(item.ids.steppedChoice(from: item.current, down: item.down) == item.expected)
     }
+
+    struct ConversationCase: Sendable {
+        var hasActiveCard = true
+        var hasConversationOrCanLaunch = true
+        var sheetAttached = false
+        var composing = false
+        var webEditing = false
+        var launching = false
+        var isRepeat = false
+        let expected: Bool
+    }
+
+    static let conversationCases = [
+        ConversationCase(expected: true),
+        ConversationCase(hasActiveCard: false, expected: false),
+        ConversationCase(hasConversationOrCanLaunch: false, expected: false),
+        ConversationCase(sheetAttached: true, expected: false),
+        ConversationCase(composing: true, expected: false),
+        ConversationCase(webEditing: true, expected: false),
+        ConversationCase(launching: true, expected: false),
+        ConversationCase(isRepeat: true, expected: false),
+        ConversationCase(hasActiveCard: false, sheetAttached: true, expected: false),
+        ConversationCase(launching: true, isRepeat: true, expected: false),
+    ]
+
+    @Test(arguments: conversationCases)
+    func conversationMatrix(_ item: ConversationCase) {
+        let decision = MacConversationShortcut(
+            hasActiveCard: item.hasActiveCard,
+            hasConversationOrCanLaunch: item.hasConversationOrCanLaunch,
+            sheetAttached: item.sheetAttached,
+            composing: item.composing,
+            webEditing: item.webEditing,
+            launching: item.launching,
+            isRepeat: item.isRepeat
+        )
+        #expect(decision.canTrigger == item.expected)
+    }
 }

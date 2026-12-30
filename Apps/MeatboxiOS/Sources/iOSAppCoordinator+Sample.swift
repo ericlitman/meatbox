@@ -100,7 +100,6 @@ extension IOSAppCoordinator {
             fixturesAt: prepared.url, account: prepared.store.engine.drafts.account
         )
         unsupported = prepared.envelopes
-        summaries.clear()
         path = []
         settings = false
         pairing = false
@@ -142,7 +141,6 @@ extension IOSAppCoordinator {
         confirmation = nil
         unsupported = []
         attachments = nil
-        summaries.clear()
         interactiveDemo = false
         if activeDemo != nil {
             returnedFromSample = true

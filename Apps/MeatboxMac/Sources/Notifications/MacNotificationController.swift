@@ -36,10 +36,7 @@ final class MacNotificationController: NotificationController {
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
     ) {
         let store = workspace.store
-        let probes = CardReadinessProbes.app(
-            summaries: workspace.summaries,
-            attachments: workspace.media
-        )
+        let probes = CardReadinessProbes.app(attachments: workspace.media)
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .macos, environment: Self.environment,
                    foreground: { [weak workspace] in

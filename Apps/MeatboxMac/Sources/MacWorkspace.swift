@@ -24,7 +24,6 @@ final class MacWorkspace {
     @ObservationIgnored lazy var enrollment = OwnerEnrollment(root: root)
     var discoveredServers: [ServerCandidate] = []
     @ObservationIgnored var bonjour: [URL] = []
-    let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
     var current: SavedAccount?
@@ -415,7 +414,6 @@ extension MacWorkspace {
         setup.showingCode = false
         approval.stop()
         try sessions.close()
-        summaries.clear()
         if !joining, !setupOwned || coordinator?.panel.surface.selection != nil {
             coordinator?.resetSurfaces()
         }

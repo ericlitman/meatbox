@@ -18,6 +18,44 @@ extension MacAppCoordinator {
         activeSurface?.submit?()
     }
 
+    func canTalkItThrough(isRepeat: Bool = false) -> Bool {
+        let target = activeConversationTarget()
+        let window = panel.hostingWindow
+        return MacConversationShortcut(
+            hasActiveCard: activeCard() != nil,
+            hasConversationOrCanLaunch: target != nil,
+            sheetAttached: panel.sheetAttached || window?.attachedSheet != nil
+                || NSApp.modalWindow != nil,
+            composing: window?.composing == true,
+            webEditing: window?.webEditing == true,
+            launching: target?.launching == true,
+            isRepeat: isRepeat
+        ).canTrigger
+    }
+
+    @objc func talkItThrough() {
+        let isRepeat = NSApp.currentEvent?.type == .keyDown && NSApp.currentEvent?.isARepeat == true
+        guard canTalkItThrough(isRepeat: isRepeat) else { return }
+        activeConversationTarget()?.open()
+    }
+
+    private func activeCard() -> DecisionRequest? {
+        guard panel.active, let id = panel.surface.selection,
+              let request = workspace.store?.cache.requests[id],
+              request.revision.state != .staged
+        else { return nil }
+        return request
+    }
+
+    private func activeConversationTarget() -> MacSurface.ConversationTarget? {
+        guard let card = activeCard(),
+              let target = panel.surface.conversationTarget,
+              target.requestId == card.identity.requestId,
+              InboxActionController.openSource(for: card) != nil || target.canLaunch
+        else { return nil }
+        return target
+    }
+
     private func replyEditor(on surface: MacSurface) -> MacEditor? {
         guard let id = surface.selection, let request = workspace.store?.cache.requests[id],
               [.choice, .response].contains(InteractionKind(request.interaction)),

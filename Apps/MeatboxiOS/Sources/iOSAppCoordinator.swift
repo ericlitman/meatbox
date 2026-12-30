@@ -9,7 +9,6 @@ final class IOSAppCoordinator {
     let credentials: KeychainCredentialStore?
     let storage: AppGroupStorage?
     let storageError: String?
-    let summaries = InboxRowSummaries()
     let approval = PairingApproval()
     let enrollment: OwnerEnrollment?
     var discoveredServers: [ServerCandidate] = []
@@ -288,7 +287,6 @@ extension IOSAppCoordinator {
         unsupported = []
         notifications = nil
         attachments = nil
-        summaries.clear()
         if accounts.contains(where: { $0.id == account.id }) {
             try await sessions.activate(
                 account.id, endpoint: account.endpoint, key: account.key,
@@ -334,7 +332,6 @@ extension IOSAppCoordinator {
             approval.stop()
             cancelForeground()
             path = []
-            summaries.clear()
             stopSyncing()
             await withdrawRelayedAnswers()
             await notifications?.disconnect()

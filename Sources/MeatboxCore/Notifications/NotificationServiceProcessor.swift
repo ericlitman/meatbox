@@ -254,14 +254,10 @@ public struct NotificationServiceProcessor {
     }
 
     static func serviceProbes(_ client: any InboxTransport) throws -> CardReadinessProbes {
-        let summaries = InboxRowSummaries()
         let files = try (client as? HTTPInboxTransport).map {
             try AttachmentStore(transport: $0, byteLimit: .max, isolatedPartials: true)
         }
-        return CardReadinessProbes(prepareSummary: { id, store in
-            let result = await summaries.waitUntilReady(for: id, in: store, single: true)
-            log.notice("Summary: \(result.rawValue, privacy: .public)")
-        }, prepareThumbnail: { id, store in
+        return CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { id, store in
             guard let files,
                   let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
                   let media = row.thumbnailMedia(in: try? store.request(for: row)),

@@ -17,9 +17,6 @@ struct MacQueueView: View {
     @FocusState private var navigating: Bool
     @FocusState private var focusedRow: RequestId?
     @Environment(\.palette) private var palette
-    private var summaries: InboxRowSummaries {
-        surface.workspace.summaries
-    }
 
     private var showing: Bool {
         place != .hidden
@@ -142,7 +139,6 @@ struct MacQueueView: View {
                     buffer.update(next, shown: store.cache.requests)
                 }
                 .onChange(of: held, initial: true) { _, held in
-                    summaries.setHolding(held)
                     buffer.holding = held
                 }
                 .onChange(of: buffer.visibleRows) { old, visible in
@@ -204,7 +200,6 @@ extension MacQueueView {
     private func release() {
         moving = false
         scrolled { $0.reset(); return nil }
-        summaries.setHolding(false)
         buffer.holding = false
     }
 
@@ -255,7 +250,7 @@ extension MacQueueView {
         let selected = surface.highlight?.id == row.id
         let focused = (selected && navigating) || focusedRow == row.id
         let request = store.shownRequest(for: row, in: buffer.shown)
-        let summary = summaries.text(for: row, request: request, in: store)
+        let summary = InboxRowSummaries.text(for: row, request: request)
         return Button { open(row) } label: {
             InboxRowContent(
                 row: row, request: request, files: surface.workspace.media,
