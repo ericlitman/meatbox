@@ -18,10 +18,6 @@ private enum SummaryDecisionFixtures {
     static let fourLineSearch = "Decide if the record page should get the six proposed visual " +
         "changes: protocol search field, grouped sessions, toolbar export button, enlarged " +
         "chart, kept filters, or reworked design"
-    static let overlongLead = String(
-        repeating: "This synthetic lead explains every detail of the print proof across lines. ",
-        count: 6
-    )
     static let summary850 = "The missing page still shows a raw 404. The new page keeps the " +
         "status code and gives readers a way back to the index. The cover colors match the " +
         "printed edition. The heading stays short enough to read on a narrow phone. A reader " +
@@ -126,23 +122,23 @@ private enum SummaryDecisionFixtures {
         let untitledSummary = try choiceCard(
             id: "untitled-summary", labels: ["Approve", "Reject"],
             question: "Use the revised index?",
-            lead: overlongLead,
+            lead: "Short background lead.",
             summary: "Adds chapter numbers to every entry."
         )
         let raw404 = try choiceCard(
             id: "raw-404", labels: ["approve", "reject"],
-            question: "Replace the raw 404 page?", lead: overlongLead, summary: summary850
+            question: "Replace the raw 404 page?", summary: summary850
         )
         return [
             .init("titled choice shows question verbatim", search,
                   expectedText: "Should the record page get the six proposed visual changes?"),
             .init("titled choice with >3-line question skips background to action line",
                   titledOverflow, expectedText: "Choose from 2 options"),
-            .init("untitled choice shows fitting lead", untitledLead,
-                  expectedText: "Choose the colors for the first print proof."),
-            .init("untitled choice with >3-line lead falls back to fitting summary",
+            .init("untitled choice skips lead to action line", untitledLead,
+                  expectedText: "Choose from 3 options"),
+            .init("untitled choice skips lead and shows fitting summary",
                   untitledSummary, expectedText: "Adds chapter numbers to every entry."),
-            .init("untitled choice with >3-line lead and summary falls back to action line",
+            .init("untitled choice with >3-line summary falls back to action line",
                   raw404, expectedText: "Choose from 2 options"),
         ]
     }

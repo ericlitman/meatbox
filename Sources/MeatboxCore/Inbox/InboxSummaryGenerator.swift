@@ -21,7 +21,7 @@ public struct InboxSummaryInput: Equatable, Sendable {
         }
         let question = SummaryGrounding.singleLine(request.presentation.question)
         let candidates: [String?] = SummaryGrounding.duplicates(question, title)
-            ? [request.presentation.lead, row.summary]
+            ? [row.summary]
             : [request.presentation.question]
         fallback = SummaryGrounding.groundedFallback(
             title: title,
