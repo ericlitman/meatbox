@@ -235,7 +235,7 @@ extension SetupSession {
             if let owner = try await workspace.enrollment.signIn(
                 account, among: workspace.discoveredServers, device: MacWorkspace.deviceLabel
             ) {
-                try Task.checkCancellation()
+                try await workspace.installPendingLocalCLI(for: owner)
                 try await workspace.activate(owner, setupOwned: true)
             } else {
                 approving = account

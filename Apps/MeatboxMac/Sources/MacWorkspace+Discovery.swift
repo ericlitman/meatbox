@@ -71,14 +71,22 @@ extension MacWorkspace {
             false
         }
         guard !userIntervened else { return }
-        try await activate(owner, setupOwned: !isLocal)
+        let pendingInstall = isLocal && (try? enrollment.hasPending(owner.id)) == true
+        if pendingInstall {
+            try await installLocalCLI()
+            try Task.checkCancellation()
+            guard !userIntervened else { return }
+        }
+        try await activate(owner, setupOwned: !isLocal || pendingInstall)
         if isLocal {
             UserDefaults.standard.set(owner.id.stringValue, forKey: "managedAccount")
-            await refresh()
-            let canOpenInbox = current == owner && !joining && !switching && !setup.inProgress
+            if !pendingInstall {
+                await refresh()
+            }
+            let canNavigate = current == owner && !joining && !switching && !setup.inProgress
                 && coordinator?.panel.surface.page != .pairing
-            if canOpenInbox {
-                coordinator?.panel.visit(.inbox)
+            if canNavigate {
+                coordinator?.panel.visit(pendingInstall ? .setup : .inbox)
             }
         } else if recoveringLocalData {
             coordinator?.panel.visit(.setup)
@@ -97,12 +105,7 @@ extension MacWorkspace {
         }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
         if local != nil {
-            let outcome = try await updateLocalCLI()
-            if outcome == .updated || outcome == .current {
-                try? await LocalInstallation.skill(
-                    "install", binary: LocalInstallation.cliDestination
-                )
-            }
+            try await installLocalCLI()
         }
         try Task.checkCancellation()
         if automatic, current != nil {
@@ -141,7 +144,7 @@ extension MacWorkspace {
             guard let owner = try await enrollment.signIn(
                 candidate.account, among: known, device: Self.deviceLabel
             ) else { break }
-            try Task.checkCancellation()
+            try await installPendingLocalCLI(for: owner)
             try await activate(owner, setupOwned: true)
             UserDefaults.standard.set(owner.id.stringValue, forKey: "managedAccount")
             return

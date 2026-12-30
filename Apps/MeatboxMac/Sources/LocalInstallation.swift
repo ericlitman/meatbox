@@ -138,6 +138,24 @@ extension MacWorkspace {
         return outcome
     }
 
+    func installLocalCLI() async throws {
+        let outcome = try await updateLocalCLI()
+        if outcome == .updated || outcome == .current {
+            try? await LocalInstallation.skill(
+                "install", binary: LocalInstallation.cliDestination
+            )
+        }
+    }
+
+    func installPendingLocalCLI(for account: ServerAccount) async throws {
+        try Task.checkCancellation()
+        guard (try? enrollment.hasPending(account.id)) == true,
+              await helper.serves(account)
+        else { return }
+        try await installLocalCLI()
+        try Task.checkCancellation()
+    }
+
     func refreshLocalCLI() async {
         guard helper.available,
               let build = MacServiceHelperController.currentBuild, !build.isEmpty,
