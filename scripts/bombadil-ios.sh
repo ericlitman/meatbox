@@ -15,12 +15,16 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 import uuid
 from urllib.parse import quote
 
 script = Path(sys.argv[1]).resolve()
 root = script.parents[1]
 endpoint = "http://127.0.0.1:7420"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def require(condition, message):
@@ -32,8 +36,32 @@ def output(*args):
     return sp.check_output(args, text=True).strip()
 
 
+def http_json(url, method="GET", body=None, timeout=10):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            raw = response.read().decode()
+            return response.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode(errors="replace")
+        try:
+            payload = json.loads(raw) if raw else {}
+        except ValueError:
+            payload = {"raw": raw}
+        return error.code, payload
+
+
 def get(url):
-    return json.loads(output("curl", "-fsS", "--connect-timeout", "5", "--max-time", "10", url))
+    code, payload = http_json(url)
+    require(200 <= code < 300, f"HTTP {code} from {url}: {payload}")
+    return payload
+
+
+def delete_session(base, session_id):
+    code, payload = http_json(f"{base}/session/{quote(session_id, safe='')}", method="DELETE")
+    require(200 <= code < 300 or code == 404, f"Failed to close WDA session: {payload}")
 
 
 def idle(url, campaign=None):
@@ -41,10 +69,10 @@ def idle(url, campaign=None):
     status = get(base + "/status")
     if campaign and status.get("sessionId"):
         session = base + "/session/" + quote(status["sessionId"], safe="")
-        app = get(session + "/wda/activeAppInfo")["value"]
-        if app["processArguments"]["env"].get("MEATBOX_BOMBADIL") == campaign:
-            output("curl", "-fsS", "--connect-timeout", "5", "--max-time", "10", "-X", "DELETE",
-                   session)
+        app = get(session + "/wda/activeAppInfo").get("value") or {}
+        env = (app.get("processArguments") or {}).get("env") or {}
+        if env.get("MEATBOX_BOMBADIL") == campaign:
+            delete_session(base, status["sessionId"])
             status = get(base + "/status")
     require("sessionId" in status and status["sessionId"] is None
             and status["value"]["ready"] is True, f"WDA is busy or not ready at {url}")
@@ -162,6 +190,125 @@ def restore(defaults, domain, key, value):
         sp.run([*defaults, "write", domain, key, "-bool", original], check=True)
 
 
+def app_name(sim, a):
+    app = Path(output(*sim, "get_app_container", a.udid, a.bundle_id, "app"))
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    name = info.get("CFBundleDisplayName") or info.get("CFBundleName")
+    require(isinstance(name, str) and name, f"Missing display name in {app / 'Info.plist'}")
+    return name
+
+
+def alert_text(base, session_id):
+    code, body = http_json(f"{base}/session/{quote(session_id, safe='')}/alert/text")
+    if code == 200 and isinstance(body.get("value"), str):
+        return body["value"]
+    value = body.get("value") if isinstance(body, dict) else None
+    if code == 404 and isinstance(value, dict) and value.get("error") == "no such alert":
+        return None
+    raise ValueError(f"WDA alert probe failed ({code}): {body}")
+
+
+def alert_buttons(base, session_id):
+    code, body = http_json(f"{base}/session/{quote(session_id, safe='')}/wda/alert/buttons")
+    require(code == 200 and isinstance(body.get("value"), list),
+            f"WDA alert buttons failed ({code}): {body}")
+    return body["value"]
+
+
+def is_notification_prompt(text, name):
+    first = text.splitlines()[0].strip() if text else ""
+    return first in (
+        f"“{name}” Would Like to Send You Notifications",
+        f'"{name}" Would Like to Send You Notifications',
+    )
+
+
+def create_setup_session(base, caps):
+    stopped = []
+
+    def defer(signum, frame):
+        stopped.append(signum)
+
+    prev_int = signal.signal(signal.SIGINT, defer)
+    prev_term = signal.signal(signal.SIGTERM, defer)
+    try:
+        code, created = http_json(
+            base + "/session", method="POST",
+            body={"capabilities": {"alwaysMatch": caps}}, timeout=30,
+        )
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+    sid = created.get("sessionId") if isinstance(created, dict) else None
+    return code, created, sid, stopped
+
+
+def close_setup_session(base, session_ref):
+    prev_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    prev_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        session_id = session_ref[0]
+        if session_id:
+            session_ref[0] = None
+            delete_session(base, session_id)
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+
+
+def settle_notifications(sim, a, campaign):
+    base = a.wda_url.rstrip("/")
+    name = app_name(sim, a)
+    session_ref = [None]
+    caps = {
+        "bundleId": a.bundle_id,
+        "environment": {"MEATBOX_BOMBADIL": campaign},
+        "forceAppLaunch": True,
+        "shouldTerminateApp": True,
+        "waitForIdleTimeout": 0,
+    }
+    try:
+        code, created, sid, stopped = create_setup_session(base, caps)
+        if isinstance(sid, str) and sid:
+            session_ref[0] = sid
+        if stopped:
+            raise SystemExit(128 + stopped[0])
+        require(200 <= code < 300 and session_ref[0],
+                f"WDA session failed during live setup ({code}): {created}")
+        # iOS requests notification permission asynchronously after activation.
+        deadline = time.monotonic() + 4.0
+        text = None
+        while True:
+            text = alert_text(base, sid)
+            if text is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if text is None:
+            return
+        require(is_notification_prompt(text, name),
+                f"Unexpected system alert during live setup: {text}")
+        buttons = alert_buttons(base, sid)
+        require("Allow" in buttons,
+                f"Notification prompt missing Allow button ({buttons}): {text}")
+        code, reply = http_json(
+            f"{base}/session/{quote(sid, safe='')}/alert/accept",
+            method="POST", body={"name": "Allow"}, timeout=10,
+        )
+        require(200 <= code < 300, f"Failed to accept notification prompt ({text}): {reply}")
+        clear_deadline = time.monotonic() + 4.0
+        while True:
+            remaining = alert_text(base, sid)
+            if remaining is None:
+                return
+            require(is_notification_prompt(remaining, name),
+                    f"Unexpected system alert after allowing notifications: {remaining}")
+            if time.monotonic() >= clear_deadline:
+                raise ValueError(f"Notification prompt did not clear: {remaining}")
+            time.sleep(0.2)
+    finally:
+        close_setup_session(base, session_ref)
+
+
 def remove_fixtures(stage, preview):
     for source in stage.glob(f"{stage.name}-*.json"):
         cache = preview / source.name
@@ -213,6 +360,8 @@ def run(a, cleanup):
                         ("com.apple.Preferences", "KeyboardPrediction")]:
         cleanup.callback(restore, defaults, domain, key, preference(defaults, domain, key))
     cleanup.callback(idle, a.wda_url, campaign)
+    if a.live:
+        settle_notifications(sim, a, campaign)
     command = [a.bombadil, "external", "fuzz", "--specification", spec, "--parallelism", "1",
                "--time-limit-fuzz", a.duration, "--time-limit-run", a.run_limit,
                "--output-path", a.out / "meatbox-ios.bin", "--", script, "--_driver-wrap",

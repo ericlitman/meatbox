@@ -82,7 +82,10 @@ scripts/bombadil-ios.sh --udid "$UDID" --live --out <output-dir>
 ```
 
 Live mode checks a search with no matches and cancels Ask Back. It never selects or submits
-an answer. Keep live traces private because they contain the accessibility tree.
+an answer. Before fuzzing starts, live setup launches the app once, answers `Allow` to its iOS
+notification permission prompt if undecided, and leaves notification permission granted on that
+simulator. Any other system alert stops setup before fuzzing begins. Keep live traces private
+because they contain the accessibility tree.
 
 ## Evidence and cleanup
 
