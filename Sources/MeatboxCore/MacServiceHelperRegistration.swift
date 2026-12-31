@@ -150,10 +150,15 @@
                 if needsLocalSetup {
                     return .unregister
                 }
-                let effectiveBuild = nonEmpty(registeredBuild)
-                    ?? (agentRunning ? nonEmpty(agentBuild) : nil)
-                if let currentBuild, !currentBuild.isEmpty, effectiveBuild != currentBuild {
-                    return .reregister
+                let storedBuild = nonEmpty(registeredBuild)
+                let liveBuild = agentRunning ? nonEmpty(agentBuild) : nil
+                if let expectedBuild = nonEmpty(currentBuild) {
+                    if (storedBuild ?? liveBuild) != expectedBuild {
+                        return .reregister
+                    }
+                    if storedBuild == nil {
+                        return .none
+                    }
                 }
                 return !portOccupied && managesFirstAccount ? .start : .none
             }
