@@ -24,6 +24,7 @@ CARD = REPO / "skills/meatbox/references/examples/create/advisory_choice.json"
 CARDS = {"long-note-pictures": CARD.with_name("before_after.json")}
 FLOWS = {
     "answer-card": "testAnswerCard",
+    "background-draft": "testBackgroundDraft",
     "send-left": "testSendLeft",
     "send-middle": "testSendMiddle",
     "send-right": "testSendRight",
@@ -51,6 +52,12 @@ EXPECTED_ANSWERS = {
         "note": LONG_NOTE.replace("line three", "line three\nline added"),
     },
     "long-note-pictures": {"selectedChoiceId": "accept", "note": LONG_NOTE},
+}
+EXPECTED_DRAFTS = {
+    "background-draft": {
+        "selectedChoiceId": "daily",
+        "note": "background draft note\nforeground edit",
+    },
 }
 MAC_FLOWS = ["answer-card", "linked-hosts", "talk-it-through"]
 MAC_BUNDLE_ID = "com.meatbox.uicheck.mac"
@@ -193,9 +200,39 @@ class SeededServer:
         print(f"Server readback: state={state} answer={json.dumps(found)}")
         return state == "answered" and found == expected
 
+    def draft(self):
+        request = urllib.request.Request(
+            f"{self.owner['MEATBOX_URL']}/v1/sync/snapshot",
+            headers={
+                "Authorization": f"Bearer {self.owner['MEATBOX_TOKEN']}",
+                "X-Meatbox-Schema-Version": "1",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            snapshot = json.loads(response.read())
+        for entry in snapshot.get("drafts") or []:
+            draft = entry.get("draft") or {}
+            if draft.get("requestId") == self.request_id:
+                return entry.get("draftVersion", 0), draft
+        return 0, {}
+
+    def drafted(self, expected):
+        version, draft = self.draft()
+        reply = next(
+            (item.get("note") for item in draft.get("items") or [] if item.get("itemId") == "reply:text"),
+            None,
+        )
+        found = {"selectedChoiceId": draft.get("selectedChoiceId"), "note": reply}
+        print(f"Server draft readback: version={version} draft={json.dumps(found)}")
+        return version >= 2 and found == expected
+
 
 def server_agrees(server, flow):
-    return flow not in EXPECTED_ANSWERS or server.answered(EXPECTED_ANSWERS[flow])
+    if flow in EXPECTED_ANSWERS:
+        return server.answered(EXPECTED_ANSWERS[flow])
+    if flow in EXPECTED_DRAFTS:
+        return server.drafted(EXPECTED_DRAFTS[flow])
+    return True
 
 
 def isolated_environment(folder):

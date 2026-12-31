@@ -2,6 +2,7 @@ import Foundation
 
 public protocol DraftTransport: Sendable {
     func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft
+    func getDraft(_ id: RequestId, baseRevision: UInt32) async throws -> RemoteDraft?
 }
 
 struct DraftSyncUpdate: Sendable {
@@ -105,12 +106,14 @@ public actor DraftSyncCoordinator {
     }
 
     func flushPending(_ id: RequestId, revision: UInt32) async {
-        guard pending(DraftKey(requestId: id, revision: revision)) else { return }
+        let key = DraftKey(requestId: id, revision: revision)
+        guard pending(key) || sending[key] != nil else { return }
         try? await sync(id, revision: revision)
     }
 
     func flushAllPending() async {
-        for key in store.changes.keys {
+        for key in Set(store.changes.keys).union(sending.keys) {
+            guard !Task.isCancelled else { return }
             await flushPending(key.requestId, revision: key.revision)
         }
     }
@@ -124,13 +127,22 @@ public actor DraftSyncCoordinator {
         let key = DraftKey(requestId: id, revision: revision)
         cancelTimer(key)
         while let active = sending[key] {
-            try await active.value
+            try await finish(active)
         }
         guard !closed else { throw CancellationError() }
         try await executeUpload(key, drain: true)
     }
 
+    private func finish(_ upload: Task<Void, Error>) async throws {
+        try await withTaskCancellationHandler {
+            try await upload.value
+        } onCancel: {
+            upload.cancel()
+        }
+    }
+
     private func executeUpload(_ key: DraftKey, drain: Bool) async throws {
+        try Task.checkCancellation()
         let task = Task {
             defer { sending[key] = nil }
             var uploaded = false
@@ -138,7 +150,7 @@ public actor DraftSyncCoordinator {
                 try await upload(key, drain: drain, uploaded: &uploaded)
             } catch {
                 let cancelled = Task.isCancelled && (error as? URLError)?.code == .cancelled
-                if !(error is CancellationError), !cancelled {
+                if !(error is CancellationError), !(error is SharedFileLockError), !cancelled {
                     failed.insert(key)
                     publish(key, synced: uploaded)
                 }
@@ -149,7 +161,7 @@ public actor DraftSyncCoordinator {
             }
         }
         sending[key] = task
-        try await task.value
+        try await finish(task)
     }
 
     private func publish(_ key: DraftKey, synced: Bool) {
@@ -166,7 +178,7 @@ public actor DraftSyncCoordinator {
         var previous: DraftDocument?
         let startingSeq = latestEditSeq[key]
         while !closed {
-            if drain {
+            if drain, !Task.isCancelled {
                 cancelTimer(key)
             } else if pending(key) || startingSeq != latestEditSeq[key] {
                 return
@@ -180,29 +192,41 @@ public actor DraftSyncCoordinator {
                 return
             }
             guard record.draft != previous else { return }
-            let sent = record.draft
-            previous = sent
-            let remote: RemoteDraft
-            do {
-                remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
-            } catch let conflict as DraftConflict {
-                var branches = conflict.conflictBranches
-                if let branchId = conflict.savedConflictBranchId {
-                    let saved = DraftBranch(branchId: branchId, draft: sent.synced)
-                    if !branches.contains(saved) {
-                        branches.append(saved)
-                    }
+            if let unacknowledged = record.unacknowledged, unacknowledged != record.draft.synced {
+                try Task.checkCancellation()
+                let remote = try await transport.getDraft(key.requestId, baseRevision: key.revision)
+                if let remote, remote.draft == unacknowledged {
+                    try store.acknowledge(remote)
                 }
-                remote = RemoteDraft(
-                    draftVersion: conflict.currentVersion,
-                    draft: conflict.currentDraft,
-                    conflictBranches: branches
-                )
             }
-            try store.receive(remote, sent: sent)
+            guard let ready = try store.beginUpload(key.requestId, revision: key.revision)
+            else { continue }
+            previous = ready.draft
+            try Task.checkCancellation()
+            try await store.receive(send(ready), sent: ready.draft)
             failed.remove(key)
             uploaded = true
         }
         throw CancellationError()
+    }
+
+    private func send(_ record: LocalDraftRecord) async throws -> RemoteDraft {
+        let sent = record.draft
+        do {
+            return try await transport.putDraft(sent, expectedVersion: record.draftVersion)
+        } catch let conflict as DraftConflict {
+            var branches = conflict.conflictBranches
+            if let branchId = conflict.savedConflictBranchId {
+                let saved = DraftBranch(branchId: branchId, draft: sent.synced)
+                if !branches.contains(saved) {
+                    branches.append(saved)
+                }
+            }
+            return RemoteDraft(
+                draftVersion: conflict.currentVersion,
+                draft: conflict.currentDraft,
+                conflictBranches: branches
+            )
+        }
     }
 }

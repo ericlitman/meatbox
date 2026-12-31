@@ -133,10 +133,39 @@ public final class AccountDirectory: Sendable {
         }
     }
 
+    func verifyLive() throws {
+        let live = active.withLock { $0 }
+        guard live else { throw CancellationError() }
+        guard try commitGuard?() != false else { throw CancellationError() }
+    }
+
+    func readUnlocked<T>(_ operation: () throws -> T) throws -> T {
+        try verifyLive()
+        let result: T
+        do {
+            result = try operation()
+        } catch {
+            try verifyLive()
+            throw error
+        }
+        try verifyLive()
+        return result
+    }
+
     func access<T>(_ operation: () throws -> T) throws -> T {
         try active.withLockUnchecked { live in
             guard live else { throw CancellationError() }
             return try operation()
+        }
+    }
+
+    func deactivate(_ cleanup: () -> Void = {}) {
+        active.withLockUnchecked { live in
+            cleanup()
+            if live {
+                Self.liveness.withLock { $0[key] = nil }
+            }
+            live = false
         }
     }
 

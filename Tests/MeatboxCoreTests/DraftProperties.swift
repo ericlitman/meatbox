@@ -354,9 +354,12 @@ func settledEditSurvivesEarlierUpload(fails: Bool) async throws {
     #expect(try await server.started.stream.nextValue().generalNote == "abc")
     last.finish()
     async let refresh: Void = engine.synchronize()
-    await engine.draftSync?.flushPending(drafts[0].requestId, revision: drafts[0].baseRevision)
+    async let joined: Void? = engine.draftSync?.flushPending(
+        drafts[0].requestId, revision: drafts[0].baseRevision
+    )
     release.finish()
     await flush.value
+    await joined
     try await refresh
     #expect(await server.puts.map(\.generalNote) == ["b", "abc"])
 }

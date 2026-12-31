@@ -2,91 +2,6 @@ import Foundation
 @testable import MeatboxCore
 import Testing
 
-struct DraftClock: Sendable {
-    let ticks = AsyncStream<AsyncStream<Void>.Continuation>.makeStream()
-
-    func sleep(_ delay: Duration) async throws {
-        #expect(delay == .seconds(1))
-        let gate = AsyncStream<Void>.makeStream()
-        ticks.continuation.yield(gate.continuation)
-        for await _ in gate.stream {
-            break
-        }
-        try Task.checkCancellation()
-    }
-
-    func timer() async throws -> AsyncStream<Void>.Continuation {
-        try await ticks.stream.nextValue()
-    }
-}
-
-extension AsyncStream {
-    func nextValue() async throws -> Element {
-        var iterator = makeAsyncIterator()
-        return try #require(await iterator.next())
-    }
-}
-
-actor DraftServer: InboxTransport, DraftTransport {
-    private(set) var puts: [DraftDocument] = []
-    private var rejection: RequestId?
-    private var pause: AsyncStream<Void>?
-    let started = AsyncStream<DraftDocument>.makeStream()
-
-    init(_ requests: [DecisionRequest], drops: Int = 0) {
-        base = ReplayTransport(MeatboxCoreTests.snapshot(requests), drops: drops)
-    }
-
-    func rejectNext(_ id: RequestId) {
-        rejection = id
-    }
-
-    func pauseNext() -> AsyncStream<Void>.Continuation {
-        let gate = AsyncStream<Void>.makeStream()
-        pause = gate.stream
-        return gate.continuation
-    }
-
-    let base: ReplayTransport
-    nonisolated var accountId: AccountId? {
-        base.accountId
-    }
-
-    func snapshot() async -> SyncSnapshot {
-        await base.snapshot()
-    }
-
-    func changes(cursor: UInt64) async throws -> SyncPage {
-        try await base.changes(cursor: cursor)
-    }
-
-    func config(etag: String?) async throws -> (config: InboxConfig, etag: String)? {
-        try await base.config(etag: etag)
-    }
-
-    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
-        try await base.submit(pending)
-    }
-
-    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft {
-        puts.append(draft.synced)
-        let gate = pause
-        pause = nil
-        started.continuation.yield(draft)
-        if let gate {
-            for await _ in gate {
-                break
-            }
-        }
-        if rejection == draft.requestId {
-            rejection = nil
-            throw InboxError.rejected(404, "not_found")
-        }
-        return RemoteDraft(draftVersion: expectedVersion + 1, draft: draft.synced,
-                           conflictBranches: [])
-    }
-}
-
 @MainActor @Test(arguments: [true, false], [0, 1])
 func queuedActionDrainsLatestDraft(asking: Bool, drops: Int) async throws {
     let request = try mixedRequests()[1]
@@ -251,4 +166,232 @@ func waitingRowKeepsDraftNotice(reject: Bool) async throws {
     }
     #expect(store.cache.requests[id]?.revision.state == .waitingForReply)
     #expect(store.projection.rows.first?.draftNotice == (reject ? .unsynced : .attachmentsOnly))
+}
+
+struct LostUpload: CustomTestStringConvertible {
+    enum Failure {
+        case request, reply, save
+    }
+
+    let testDescription: String
+    let failure: Failure
+    var relaunches = false
+    var newer: String?
+    var elsewhere: String?
+    let draft: String
+    var branches: [String] = []
+
+    static let all = [
+        Self(testDescription: "reply lost, unchanged", failure: .reply, draft: "one"),
+        Self(testDescription: "reply lost, newer edit", failure: .reply, newer: "two",
+             draft: "two"),
+        Self(testDescription: "reply lost, relaunched, newer edit", failure: .reply,
+             relaunches: true, newer: "two", draft: "two"),
+        Self(testDescription: "save refused, newer edit", failure: .save, newer: "two",
+             draft: "two"),
+        Self(testDescription: "never landed, edited elsewhere", failure: .request,
+             elsewhere: "elsewhere", draft: "elsewhere", branches: ["one"]),
+        Self(testDescription: "never landed, newer edit", failure: .request, newer: "two",
+             draft: "two"),
+        Self(testDescription: "reply lost, edited elsewhere, newer edit", failure: .reply,
+             newer: "two", elsewhere: "elsewhere", draft: "elsewhere", branches: ["two"]),
+    ]
+}
+
+@Test(arguments: LostUpload.all)
+func lostUploadRecovers(lost: LostUpload) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    var store = DraftFileStore(account: account)
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    var sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+    var draft = blank(request)
+    let lock = BackgroundLockGate { _ in {} }
+    try await SharedFileLock.$scopedGate.withValue(lock) {
+        try store.edit(draft) { $0.generalNote = "one" }
+        _ = try await clock.timer()
+        try await loseUpload(lost.failure, sync: sync, server: server, lock: lock)
+        #expect(await sync.failureSnapshot().failed.isEmpty)
+        #expect(try store.localState(id, revision: draft.baseRevision) == .unsynced)
+        lock.rearm()
+        if lost.relaunches {
+            store = DraftFileStore(account: account)
+            sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+        }
+        if let newer = lost.newer {
+            try store.edit(draft) { $0.generalNote = newer }
+        }
+        if let elsewhere = lost.elsewhere {
+            draft.generalNote = elsewhere
+            await server.editElsewhere(draft)
+        }
+        try await sync.sync(id, revision: draft.baseRevision)
+        let record = try #require(try store.load(id, revision: draft.baseRevision))
+        #expect(!record.unsynced && record.draft.generalNote == lost.draft)
+        #expect(record.conflictBranches.map(\.draft.generalNote) == lost.branches)
+    }
+}
+
+private func loseUpload(
+    _ failure: LostUpload.Failure, sync: DraftSyncCoordinator, server: DraftServer,
+    lock: BackgroundLockGate
+) async throws {
+    let release = await server.pauseNext()
+    defer { release.finish() }
+    switch failure {
+    case .request: await server.loseNext(.request)
+    case .reply: await server.loseNext(.reply)
+    case .save: break
+    }
+    let flush = Task { await sync.flushAllPending() }
+    _ = try await server.started.stream.nextValue()
+    lock.expireAndDrain()
+    if failure == .save {
+        release.finish()
+    } else {
+        flush.cancel()
+        try await waitUntil("the upload to be cancelled", timeout: .seconds(2)) {
+            await server.cancelled == 1
+        }
+    }
+    await flush.value
+}
+
+@Test(arguments: [false, true])
+func recoveryKeepsPulledBranch(pullsDuringRead: Bool) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+    let draft = blank(request)
+    let lock = BackgroundLockGate { _ in {} }
+    try await SharedFileLock.$scopedGate.withValue(lock) {
+        try store.edit(draft) { $0.generalNote = "one" }
+        _ = try await clock.timer()
+        try await loseUpload(.save, sync: sync, server: server, lock: lock)
+        lock.rearm()
+        try store.edit(draft) { $0.generalNote = "two" }
+        var other = draft
+        other.generalNote = "branch"
+        let releasePut = await server.pauseNext()
+        let releaseRead = await server.pauseNextRead()
+        defer {
+            releaseRead.finish()
+            releasePut.finish()
+        }
+        if !pullsDuringRead {
+            try await store.receive(server.branchElsewhere(other))
+        }
+        let recovery = Task { try await sync.sync(id, revision: draft.baseRevision) }
+        if pullsDuringRead {
+            try await waitUntil("the draft to be read", timeout: .seconds(2)) {
+                await server.reads == 1
+            }
+            try await store.receive(server.branchElsewhere(other))
+            releaseRead.finish()
+        }
+        _ = try await server.started.stream.nextValue()
+        let uploading = try store.load(id, revision: draft.baseRevision)
+        #expect(uploading?.conflictBranches.map(\.draft.generalNote) == ["branch"])
+        releasePut.finish()
+        try await recovery.value
+        let record = try #require(try store.load(id, revision: draft.baseRevision))
+        #expect(!record.unsynced && record.draft.generalNote == "two")
+        #expect(record.conflictBranches.map(\.draft.generalNote) == ["branch"])
+    }
+}
+
+@Test func closedGateSendsNoUpload() async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let server = DraftServer([request])
+    let sync = DraftSyncCoordinator(store: store, transport: server, sleep: DraftClock().sleep)
+    let draft = blank(request)
+    try store.edit(draft) { $0.generalNote = "one" }
+    let lock = BackgroundLockGate { _ in {} }
+    lock.expireAndDrain()
+    try await SharedFileLock.$scopedGate.withValue(lock) {
+        await #expect(throws: SharedFileLockError.backgroundSuspended) {
+            try await sync.sync(id, revision: draft.baseRevision)
+        }
+        #expect(await server.puts.isEmpty)
+        #expect(await sync.failureSnapshot().failed.isEmpty)
+        lock.rearm()
+        try await sync.sync(id, revision: draft.baseRevision)
+    }
+    #expect(await server.puts.map(\.generalNote) == ["one"])
+    #expect(await server.reads == 0)
+}
+
+@Test func legacyDraftRecordDecodes() throws {
+    let record = try LocalDraftRecord(draft: blank(mixedRequests()[1]))
+    guard case var .object(saved) = try JSONValue(encoding: record) else {
+        throw InboxError.invalidMedia
+    }
+    saved["unacknowledged"] = nil
+    let legacy = try JSONEncoder().encode(JSONValue.object(saved))
+    let decoded = try JSONDecoder().decode(LocalDraftRecord.self, from: legacy)
+    #expect(decoded == record && decoded.unacknowledged == nil)
+}
+
+@Test(arguments: [false, true], [false, true])
+func flushWaitsForActiveUpload(newerEdit: Bool, expires: Bool) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+    let draft = blank(request)
+    try store.edit(draft) { $0.generalNote = "one" }
+    let timer = try await clock.timer()
+    let release = await server.pauseNext()
+    defer { release.finish() }
+    timer.finish()
+    _ = try await server.started.stream.nextValue()
+    if newerEdit {
+        try store.edit(draft) { $0.generalNote = "two" }
+        _ = try await clock.timer()
+    }
+    let returned = AsyncStream<Void>.makeStream()
+    let flush = Task {
+        await sync.flushAllPending()
+        returned.continuation.finish()
+    }
+    let early = Task {
+        for await _ in returned.stream {}
+        return !Task.isCancelled
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    early.cancel()
+    #expect(await !early.value, "flush returned during the upload")
+    if expires {
+        flush.cancel()
+        try await waitUntil("the upload to be cancelled", timeout: .seconds(2)) {
+            await server.cancelled == 1
+        }
+    } else {
+        release.finish()
+    }
+    await flush.value
+    let sent = newerEdit && !expires ? ["one", "two"] : ["one"]
+    #expect(await server.puts.map(\.generalNote) == sent)
+    let state = try store.localState(id, revision: draft.baseRevision)
+    #expect(state == (newerEdit && expires ? .unsynced : .none))
 }

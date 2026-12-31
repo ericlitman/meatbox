@@ -53,6 +53,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = UIHostingController(rootView: InboxRoot(app: coordinator))
         self.window = window
         window.makeKeyAndVisible()
+        coordinator.prepareForForeground()
         coordinator.open(launchURL)
     }
 
@@ -68,14 +69,20 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         coordinator?.open(url)
     }
 
+    func sceneWillEnterForeground(_: UIScene) {
+        coordinator?.prepareForForeground()
+    }
+
     func sceneWillResignActive(_: UIScene) {
-        coordinator?.inbox?.flushPendingDrafts()
+        coordinator?.resignPendingDrafts()
         coordinator?.approval.stop()
         coordinator?.resignLiveSync()
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        guard let coordinator, !coordinator.showsSample else { return }
+        guard let coordinator else { return }
+        coordinator.prepareForForeground()
+        guard !coordinator.showsSample else { return }
         Task {
             try? await coordinator.inbox?.reloadFromDisk()
             coordinator.startLiveSync()

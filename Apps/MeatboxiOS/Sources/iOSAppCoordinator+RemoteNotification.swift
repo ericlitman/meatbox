@@ -1,25 +1,93 @@
 import MeatboxCore
+import os
 import UIKit
 
 extension IOSAppCoordinator {
+    @discardableResult
+    func ensureStorage() -> Bool {
+        if storage != nil {
+            return true
+        }
+        guard storageError == nil else { return false }
+        do {
+            let raw = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier")
+            let resolved = try AppGroupStorage.resolve(
+                declaredGroup: AppGroupStorage.declaredIdentifier(from: raw),
+                containerURL: FileManager.default
+                    .containerURL(forSecurityApplicationGroupIdentifier:),
+                legacyRoot: .applicationSupportDirectory, allowMigration: true
+            )
+            accounts = try resolved.loadAccounts()
+            cloudAccounts = (try? resolved.loadCloudAccounts()) ?? []
+            storage = resolved
+            storageError = nil
+            try? EnrollmentKeychain.migrateAll()
+            let credentials = KeychainCredentialStore(root: resolved.root)
+            self.credentials = credentials
+            enrollment = OwnerEnrollment(root: resolved.root)
+            sessions = AccountSessionManager(root: resolved.root, credentials: credentials)
+            return true
+        } catch is SharedFileLockError {
+            return false
+        } catch {
+            storage = nil
+            storageError = error.localizedDescription
+            accounts = []
+            credentials = nil
+            enrollment = nil
+            sessions = nil
+            starting = false
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func prepareForForeground() {
+        IOSBackgroundWriteGuard.rearm()
+        let recovered = storage == nil && storageError == nil && ensureStorage()
+        guard recovered || deferredOpen else { return }
+        deferredOpen = false
+        let link = queuedLink
+        queuedLink = nil
+        open(link)
+    }
+
+    func resignPendingDrafts() {
+        guard let inbox else { return }
+        let flushRef = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        guard let background = IOSBackgroundWriteGuard.beginTask(
+            named: "MeatboxFlushDrafts",
+            onExpire: { flushRef.withLock { $0 }?.cancel() }
+        ) else { return }
+        let flush = Task {
+            await inbox.flushPendingDrafts()
+            background.end()
+        }
+        flushRef.withLock { $0 = flush }
+    }
+
     func handleRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         guard storageError == nil, demo == nil, !openingSample, !joining else { return .noData }
+        let wakeRef = OSAllocatedUnfairLock<Task<
+            UIBackgroundFetchResult,
+            Never
+        >?>(initialState: nil)
+        guard let background = IOSBackgroundWriteGuard.beginTask(
+            named: "MeatboxRemoteNotification",
+            onExpire: { wakeRef.withLock { $0 }?.cancel() }
+        ) else {
+            return .failed
+        }
+        defer { background.end() }
+        IOSBackgroundWriteGuard.rearm()
+        ensureStorage()
+        guard storageError == nil, storage != nil else { return .failed }
         let event = NotificationEvent(userInfo: userInfo)
         let wake = Task { inbox == nil ? await syncClosedInbox() : await syncInbox(for: event) }
+        wakeRef.withLock { $0 = wake }
         backgroundWakes.insert(wake)
-        var background = UIBackgroundTaskIdentifier.invalid
-        @MainActor func finish() {
-            guard background != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(background)
-            background = .invalid
-        }
-        background = UIApplication.shared.beginBackgroundTask {
-            wake.cancel()
-            finish()
-        }
         let result = await wake.value
         backgroundWakes.remove(wake)
-        finish()
         return result
     }
 

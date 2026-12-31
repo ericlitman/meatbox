@@ -326,8 +326,8 @@
             Task { [engine] in await engine.draftSync?.flushPending(id, revision: revision) }
         }
 
-        public func flushPendingDrafts() {
-            Task { [engine] in await engine.draftSync?.flushAllPending() }
+        public func flushPendingDrafts() async {
+            await engine.draftSync?.flushAllPending()
         }
     }
 #endif

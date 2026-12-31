@@ -256,6 +256,7 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
     public internal(set) var conflictBranches: [DraftBranch] = []
     public internal(set) var unsynced = true
     public internal(set) var observedRemoteVersion: UInt64 = 0
+    public internal(set) var unacknowledged: DraftDocument?
     public var viewport = DraftViewport()
 
     public var state: DraftState {
@@ -277,7 +278,18 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
             draftVersion = remote.draftVersion
         } else if sent?.synced == remote.draft {
             draftVersion = remote.draftVersion
+        } else if sent == nil {
+            acknowledge(remote)
         }
+        if sent != nil || !unsynced {
+            unacknowledged = nil
+        }
+    }
+
+    mutating func acknowledge(_ remote: RemoteDraft) {
+        guard remote.draftVersion >= draftVersion, unacknowledged == remote.draft else { return }
+        draftVersion = remote.draftVersion
+        unacknowledged = nil
     }
 }
 
