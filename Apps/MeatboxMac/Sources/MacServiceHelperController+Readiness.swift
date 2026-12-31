@@ -14,6 +14,7 @@ extension MacServiceHelperController {
     var problemMessage: String {
         switch state {
         case .externalServer: "Another service is using port 7420."
+        case .teardownTimedOut: description
         case let .failed(message): message
         case .stopped, .starting, .background, .foreground:
             available

@@ -12,7 +12,7 @@ final class MacServiceHelperController {
     }
 
     enum State: Equatable {
-        case stopped, externalServer, starting, background
+        case stopped, externalServer, starting, background, teardownTimedOut
         case foreground(ForegroundReason)
         case failed(String)
     }
@@ -26,7 +26,6 @@ final class MacServiceHelperController {
         path: "Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox"
     )
     private static let teardownTimeout = Duration.seconds(10)
-    private static let teardownFailedMessage = "The background service didn’t stop."
     private static let bindFile = URL.homeDirectory.appending(path: ".meatbox/managed-bind")
     private static let networkBind = "0.0.0.0:7420"
     private let preview: Bool
@@ -94,19 +93,13 @@ final class MacServiceHelperController {
         process != nil || state == .background || state == .starting
     }
 
-    var failed: Bool {
-        switch state {
-        case .failed: true
-        default: false
-        }
-    }
-
     var description: String {
         switch state {
         case .stopped: "Stopped"
         case .externalServer: "Another service is using port 7420."
         case .starting: "Starting…"
         case .background: "Running in the background"
+        case .teardownTimedOut: "The background service didn’t stop."
         case .foreground(.unsignedBuild):
             "Running until Meatbox quits. Unsigned build."
         case .foreground(.requiresApproval):
@@ -118,7 +111,7 @@ final class MacServiceHelperController {
     }
 
     func markExternal() {
-        if process == nil, !failed {
+        if process == nil, state != .teardownTimedOut {
             state = .externalServer
         }
     }
@@ -200,7 +193,7 @@ extension MacServiceHelperController {
             includeRequiresApproval: false, generation: current
         )
         if teardown == .timedOut {
-            state = .failed(Self.teardownFailedMessage)
+            state = .teardownTimedOut
         }
         guard teardown == .stopped else { return }
         try await launch(agent, target: target, generation: current)
@@ -326,7 +319,7 @@ extension MacServiceHelperController {
                 includeRequiresApproval: true, generation: current
             )
             if teardown == .timedOut {
-                state = .failed(Self.teardownFailedMessage)
+                state = .teardownTimedOut
             }
             guard teardown == .stopped else { return }
         }

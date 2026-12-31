@@ -244,7 +244,8 @@ struct MacSettingsView: View {
 
     @ViewBuilder private var helperControls: some View {
         @Bindable var helper = workspace.helper
-        let occupied = workspace.health != nil && !helper.running && !helper.failed
+        let occupied = workspace.health != nil && !helper.running
+            && helper.state != .teardownTimedOut
         let statusText = if occupied {
             "Another service is using port 7420."
         } else if !helper.available {
@@ -269,7 +270,7 @@ struct MacSettingsView: View {
             .padding(.vertical, 6)
             Divider()
             Group {
-                if helper.running || occupied {
+                if helper.running || occupied || helper.state == .externalServer {
                     LabeledContent("Available to", value: audience)
                 } else {
                     Picker("Available to", selection: $helper.network) {
