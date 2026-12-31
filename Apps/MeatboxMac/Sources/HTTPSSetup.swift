@@ -8,17 +8,28 @@ struct HTTPSSetup: View {
     @State private var message: String?
 
     var body: some View {
-        Text("This Mac must stay awake and signed in.")
-        if let proposal {
-            Text("Tailnet only · \(proposal.absoluteString) → 127.0.0.1:7420")
-                .textSelection(.enabled)
-            Button("Use HTTPS") { run(proposal) }.disabled(busy)
-            Button("Cancel") { self.proposal = nil }.disabled(busy)
-        } else {
-            Button("Set up Tailscale HTTPS") { run(nil) }.disabled(busy)
-        }
-        if let message {
-            Text(message)
+        VStack(alignment: .leading, spacing: 8) {
+            if let proposal {
+                Text("This Mac must stay awake and signed in.")
+                Text("Tailnet only · \(proposal.absoluteString) → 127.0.0.1:7420")
+                    .textSelection(.enabled)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { self.proposal = nil }.disabled(busy)
+                    Button("Use HTTPS") { run(proposal) }.disabled(busy)
+                }
+                .buttonStyle(.bordered)
+            } else {
+                HStack {
+                    Spacer()
+                    Button("Set up Tailscale HTTPS") { run(nil) }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                }
+            }
+            if let message {
+                Text(message)
+            }
         }
     }
 

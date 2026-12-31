@@ -244,45 +244,70 @@ struct MacSettingsView: View {
 
     @ViewBuilder private var helperControls: some View {
         @Bindable var helper = workspace.helper
-        let occupied = workspace.health != nil && !helper.running
-        if occupied {
-            Text("Another service is using port 7420.")
+        let occupied = workspace.health != nil && !helper.running && !helper.failed
+        let statusText = if occupied {
+            "Another service is using port 7420."
         } else if !helper.available {
-            Text("This build doesn’t include the local service.")
+            "This build doesn’t include the local service."
         } else {
-            Text(helper.description)
+            helper.description
         }
-        Picker("Access", selection: $helper.network) {
-            Text("This Mac only").tag(false)
-            Text("Other devices on my network").tag(true)
-        }.disabled(helper.running || occupied)
-        if helper.running {
-            if !helper.network, workspace.transport != nil {
+        let audience = helper.network ? "Other devices on my network" : "This Mac only"
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Text(statusText).multilineTextAlignment(.leading)
+                Spacer()
+                if helper.running {
+                    Button("Stop") { Task { await helper.stop() } }
+                        .buttonStyle(.bordered)
+                } else if helper.available, !occupied {
+                    Button("Start") { Task { await helper.start() } }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .frame(minHeight: Appearance.target)
+            .padding(.vertical, 6)
+            Divider()
+            Group {
+                if helper.running || occupied {
+                    LabeledContent("Available to", value: audience)
+                } else {
+                    Picker("Available to", selection: $helper.network) {
+                        Text("This Mac only").tag(false)
+                        Text("Other devices on my network").tag(true)
+                    }
+                }
+            }
+            .frame(minHeight: Appearance.target)
+            .padding(.vertical, 6)
+            Divider()
+            if helper.running, !helper.network, workspace.transport != nil {
                 HTTPSSetup(workspace: workspace)
+                    .frame(minHeight: Appearance.target)
+                    .padding(.vertical, 6)
+                Divider()
             }
-            Button("Stop") { Task { await helper.stop() } }
-        } else if helper.available, !occupied {
-            Button("Start") { Task { await helper.start() } }
-        }
-        DisclosureGroup("Connection details") {
-            if let health = workspace.health {
-                Label("Connected", systemImage: "checkmark.circle")
-                LabeledContent("Server", value: health.app)
-                LabeledContent("Schema", value: String(health.schemaVersion))
-                LabeledContent("Endpoint", value: health.endpoint).textSelection(.enabled)
-                LabeledContent("Protocol version", value: String(MeatboxRuntime.schemaVersion))
-            } else {
-                Label("Unavailable", systemImage: "wifi.slash")
-                Text(MeatboxRuntime.defaultEndpoint)
+            DisclosureGroup("Connection details") {
+                if let health = workspace.health {
+                    Label("Connected", systemImage: "checkmark.circle")
+                    LabeledContent("Server", value: health.app)
+                    LabeledContent("Schema", value: String(health.schemaVersion))
+                    LabeledContent("Endpoint", value: health.endpoint).textSelection(.enabled)
+                    LabeledContent("Protocol version", value: String(MeatboxRuntime.schemaVersion))
+                } else {
+                    Label("Unavailable", systemImage: "wifi.slash")
+                    Text(MeatboxRuntime.defaultEndpoint)
+                }
+                Button("Refresh") { Task { await workspace.checkLocalHealth() } }
             }
-            Button("Refresh") { Task { await workspace.checkLocalHealth() } }
-        }
-        .fullRowDisclosure()
-        .task(id: helper.running) {
-            await workspace.checkLocalHealth()
-            while helper.running, workspace.health == nil, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+            .fullRowDisclosure()
+            .padding(.top, 4)
+            .task(id: helper.running) {
                 await workspace.checkLocalHealth()
+                while helper.running, workspace.health == nil, !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    await workspace.checkLocalHealth()
+                }
             }
         }
     }

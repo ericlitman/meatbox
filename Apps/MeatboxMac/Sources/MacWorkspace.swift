@@ -110,24 +110,36 @@ final class MacWorkspace {
                     && MacServiceHelperController.hasServerData
                 let currentBuild = MacServiceHelperController.currentBuild
                 let registeredBuild = defaults.string(forKey: "localServiceBuild")
-                if !stopped, firstIsManaged || helper.agentStatus == .enabled {
-                    await checkLocalHealth()
-                    let agentRunning = await helper.isAgentRunning()
-                    let loopbackOccupied = await MacServiceHelperController
-                        .isLoopbackPort7420Occupied()
-                    let portOccupied = health != nil || loopbackOccupied
-                    if portOccupied, !agentRunning {
-                        helper.markExternal()
+                if !stopped {
+                    let agentInfo = await helper.inspectAgent()
+                    let agentRunning = helper.isAgentRunning(agentInfo)
+                    if firstIsManaged || helper.agentStatus == .enabled || agentRunning {
+                        await checkLocalHealth()
+                        let loopbackOccupied = await MacServiceHelperController
+                            .isLoopbackPort7420Occupied()
+                        let portOccupied = health != nil || loopbackOccupied
+                        if portOccupied, !agentRunning {
+                            helper.markExternal()
+                        }
+                        let needsLocalSetup = accounts.isEmpty
+                            && !MacServiceHelperController.hasServerData
+                        let action = MacServiceHelperRegistration.launchAction(
+                            status: helper.agentStatus, agentRunning: agentRunning,
+                            stoppedByUser: stopped, portOccupied: portOccupied,
+                            managesFirstAccount: firstIsManaged,
+                            needsLocalSetup: needsLocalSetup,
+                            registeredBuild: registeredBuild, currentBuild: currentBuild,
+                            agentBuild: agentInfo?.parentBundleVersion
+                        )
+                        let syncBuild = action == .none && helper.agentStatus == .enabled
+                            && agentRunning && registeredBuild?.isEmpty != false
+                            && !needsLocalSetup && currentBuild?.isEmpty == false
+                            && agentInfo?.parentBundleVersion == currentBuild
+                        if syncBuild {
+                            defaults.set(currentBuild, forKey: "localServiceBuild")
+                        }
+                        await helper.perform(action)
                     }
-                    let action = MacServiceHelperRegistration.launchAction(
-                        status: helper.agentStatus, agentRunning: agentRunning,
-                        stoppedByUser: stopped, portOccupied: portOccupied,
-                        managesFirstAccount: firstIsManaged,
-                        needsLocalSetup: accounts.isEmpty
-                            && !MacServiceHelperController.hasServerData,
-                        registeredBuild: registeredBuild, currentBuild: currentBuild
-                    )
-                    await helper.perform(action)
                 }
                 await refreshLocalCLI()
                 if let first = accounts.first {

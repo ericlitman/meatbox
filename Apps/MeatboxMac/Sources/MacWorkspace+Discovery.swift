@@ -70,7 +70,7 @@ extension MacWorkspace {
 
     private func startLocalService() async throws -> Bool {
         setLocalHealth(nil)
-        guard !localServiceStopped, helper.available else { return false }
+        guard !localServiceStopped, helper.available, !helper.failed else { return false }
         if await !helper.isOwnedServiceRunning() {
             if try await LocalInstallation.initialize(enrollment) {
                 await helper.start()
