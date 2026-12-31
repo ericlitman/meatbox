@@ -62,15 +62,17 @@ public final class DraftFileStore: Sendable {
     }
 
     public func load(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
+        try account.readUnlocked { try loadUnlocked(id, revision: revision) }
+    }
+
+    private func loadUnlocked(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
         let url = account.draft(id, revision: revision)
-        return try account.readUnlocked {
-            let record = try account.load(LocalDraftRecord.self, at: url)
-            if let draft = record?.draft {
-                guard draft.accountId == account.accountId, draft.requestId == id,
-                      draft.baseRevision == revision else { throw InboxError.wrongAccount }
-            }
-            return record
+        let record = try account.load(LocalDraftRecord.self, at: url)
+        if let draft = record?.draft {
+            guard draft.accountId == account.accountId, draft.requestId == id,
+                  draft.baseRevision == revision else { throw InboxError.wrongAccount }
         }
+        return record
     }
 
     public func older(_ id: RequestId, than revision: UInt32) throws -> [LocalDraftRecord] {
@@ -294,5 +296,35 @@ public final class DraftFileStore: Sendable {
             return DraftEditEvent(key: key, syncedChanged: changed, editSeq: $0.editSeq)
         }
         return (record, event)
+    }
+}
+
+extension DraftFileStore {
+    func beginUpload(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
+        try account.coordinated {
+            guard var record = try loadUnlocked(id, revision: revision), record.unsynced
+            else { return nil }
+            let synced = record.draft.synced
+            if record.unacknowledged != synced {
+                record.unacknowledged = synced
+                try account.write(record, to: account.draft(id, revision: revision))
+            }
+            return record
+        }
+    }
+
+    func acknowledge(_ remote: RemoteDraft) throws {
+        let draft = remote.draft
+        guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
+        try account.coordinated {
+            guard let saved = try loadUnlocked(draft.requestId, revision: draft.baseRevision)
+            else { return }
+            var record = saved
+            record.acknowledge(remote)
+            if record != saved {
+                try account.write(record, to: account.draft(draft.requestId,
+                                                            revision: draft.baseRevision))
+            }
+        }
     }
 }

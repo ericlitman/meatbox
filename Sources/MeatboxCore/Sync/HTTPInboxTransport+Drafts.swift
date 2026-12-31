@@ -16,4 +16,13 @@ public extension HTTPInboxTransport {
         return try await read(resource(draft.requestId, "drafts", method: "PUT",
                                        body: JSONEncoder().encode(update)))
     }
+
+    func getDraft(_ id: RequestId, baseRevision: UInt32) async throws -> RemoteDraft? {
+        let query = [URLQueryItem(name: "baseRevision", value: String(baseRevision))]
+        do {
+            return try await read(resource(id, "drafts", query: query))
+        } catch InboxError.rejected(404, _) {
+            return nil
+        }
+    }
 }

@@ -22,6 +22,12 @@ func blank(_ request: DecisionRequest) -> DraftDocument {
     DraftDocument(request: request, updatedAt: request.revision.updatedAt)
 }
 
+extension DraftTransport {
+    func getDraft(_: RequestId, baseRevision _: UInt32) async throws -> RemoteDraft? {
+        nil
+    }
+}
+
 struct OfflineDraftTransport: DraftTransport {
     func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
         throw URLError(.notConnectedToInternet)

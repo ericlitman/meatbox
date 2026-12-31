@@ -2,6 +2,7 @@ import Foundation
 
 public protocol DraftTransport: Sendable {
     func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft
+    func getDraft(_ id: RequestId, baseRevision: UInt32) async throws -> RemoteDraft?
 }
 
 struct DraftSyncUpdate: Sendable {
@@ -17,18 +18,12 @@ public actor DraftSyncCoordinator {
         let task: Task<Void, Never>
     }
 
-    private struct UploadReply {
-        let remote: RemoteDraft
-        let sent: DraftDocument
-    }
-
     private let store: DraftFileStore
     private let transport: any DraftTransport
     private let delay: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private var timers: [DraftKey: PendingTimer] = [:]
     private var sending: [DraftKey: Task<Void, Error>] = [:]
-    private var unsavedReplies: [DraftKey: UploadReply] = [:]
     private var failed: Set<DraftKey> = []
     private var latestEditSeq: [DraftKey: UInt64] = [:]
     private var flushedUpTo: [DraftKey: UInt64] = [:]
@@ -196,32 +191,29 @@ public actor DraftSyncCoordinator {
                 }
                 return
             }
-            let reply: UploadReply
-            if let unsaved = unsavedReplies.removeValue(forKey: key) {
-                reply = unsaved
-            } else {
-                guard record.draft != previous else { return }
-                previous = record.draft
+            guard record.draft != previous else { return }
+            if let unacknowledged = record.unacknowledged, unacknowledged != record.draft.synced {
                 try Task.checkCancellation()
-                reply = try await send(record)
+                let remote = try await transport.getDraft(key.requestId, baseRevision: key.revision)
+                if let remote, remote.draft == unacknowledged {
+                    try store.acknowledge(remote)
+                }
             }
-            do {
-                try store.receive(reply.remote, sent: reply.sent)
-            } catch let error as SharedFileLockError {
-                unsavedReplies[key] = reply
-                throw error
-            }
+            guard let ready = try store.beginUpload(key.requestId, revision: key.revision)
+            else { continue }
+            previous = ready.draft
+            try Task.checkCancellation()
+            try await store.receive(send(ready), sent: ready.draft)
             failed.remove(key)
             uploaded = true
         }
         throw CancellationError()
     }
 
-    private func send(_ record: LocalDraftRecord) async throws -> UploadReply {
+    private func send(_ record: LocalDraftRecord) async throws -> RemoteDraft {
         let sent = record.draft
         do {
-            let remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
-            return UploadReply(remote: remote, sent: sent)
+            return try await transport.putDraft(sent, expectedVersion: record.draftVersion)
         } catch let conflict as DraftConflict {
             var branches = conflict.conflictBranches
             if let branchId = conflict.savedConflictBranchId {
@@ -230,12 +222,11 @@ public actor DraftSyncCoordinator {
                     branches.append(saved)
                 }
             }
-            let remote = RemoteDraft(
+            return RemoteDraft(
                 draftVersion: conflict.currentVersion,
                 draft: conflict.currentDraft,
                 conflictBranches: branches
             )
-            return UploadReply(remote: remote, sent: sent)
         }
     }
 }
