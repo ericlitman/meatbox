@@ -6,7 +6,7 @@ Congratulations. Your job is now answering your agents.
 
 When five coding agents run across terminals, threads, and remote hosts, every one of them eventually stalls on a human call. Which layout ships. Whether a script can spend $40. Why a header looks off. Whether build 25 actually passes on a real phone. Meatbox pulls those questions out of buried chat tabs into one native inbox in your Mac's notch and on your iPhone, then delivers your answer straight back to the thread that asked.
 
-- [Download for Mac (v0.2.1)](https://github.com/ericlitman/meatbox/releases/latest/download/Meatbox.dmg) or run `brew install --cask ericlitman/tap/meatbox`
+- [Download for Mac (v0.2.2)](https://github.com/ericlitman/meatbox/releases/latest/download/Meatbox.dmg) or run `brew install --cask ericlitman/tap/meatbox`
 - [Download for iPhone and iPad from the App Store](https://apps.apple.com/app/meatbox-answer-your-agents/id6849857469)
 - [Visit meatbox.app](https://meatbox.app)
 
@@ -76,7 +76,7 @@ answer away from your desk.
 ## Run on Mac
 
 You need macOS 15 or later. Download
-[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.2.1/Meatbox.dmg), open it,
+[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.2.2/Meatbox.dmg), open it,
 drag **Meatbox** to Applications, and launch it.
 
 Or install with Homebrew:
@@ -157,8 +157,8 @@ Install the prebuilt binary and bundled skill on another Mac or Linux host witho
 ```sh
 installer=$(mktemp) &&
   curl -fsSL -o "$installer" \
-    https://raw.githubusercontent.com/ericlitman/meatbox/v0.2.1/scripts/install.sh &&
-  sh "$installer" --version v0.2.1 &&
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.2.2/scripts/install.sh &&
+  sh "$installer" --version v0.2.2 &&
   "$HOME/.local/bin/meatbox" install &&
   rm "$installer"
 ```
@@ -239,13 +239,13 @@ You need macOS 15 or later and Xcode 16 or later. You do not need Rust. Run thes
 repository root to download the prebuilt helper, build the Mac app, and launch it:
 
 ```sh
-sh scripts/install.sh --version v0.2.1 --install-dir target/release
+sh scripts/install.sh --version v0.2.2 --install-dir target/release
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 open DerivedData/Build/Products/Debug/Meatbox.app
 ```
 
-If your checkout changes the Rust code after `v0.2.1`, build the helper from source instead. A local
+If your checkout changes the Rust code after `v0.2.2`, build the helper from source instead. A local
 ad-hoc build runs the server only while Meatbox stays open.
 
 </details>
