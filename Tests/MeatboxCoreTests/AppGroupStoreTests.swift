@@ -145,11 +145,9 @@ struct AppGroupStoreTests {
         await push.holdNextChanges()
         let pull = Task { try await service.pullOnly() }
         try await push.waitForChangeCall(1)
-        let summary = CachedSummary(key: Data([1]), text: "Read the reply")
         var draft = DraftDocument(request: other, updatedAt: other.revision.updatedAt)
         draft.generalNote = "keep"
         try app.drafts.edit(draft)
-        #expect(await app.saveSummary(summary, for: other.identity.requestId) { _, _ in true })
         switch scenario {
         case "revoked":
             active.withLock { $0 = false }
@@ -170,21 +168,18 @@ struct AppGroupStoreTests {
             return
         }
         try await pull.value
-        try await checkResult(service, scenario: scenario, id: id, other: other, summary: summary)
+        try await checkResult(service, scenario: scenario, id: id, other: other)
     }
 
     private func checkResult(
-        _ service: SyncEngine, scenario: String, id: RequestId, other: DecisionRequest,
-        summary: CachedSummary
+        _ service: SyncEngine, scenario: String, id: RequestId, other: DecisionRequest
     ) async throws {
-        let reader = service.drafts.account
         let cache = try await service.current().0
         #expect(cache.cursor == (scenario == "advanced" ? 3 : 1))
         #expect(cache.journal.count == (scenario == "queued" ? 1 : 0))
         if scenario == "receipt" {
             #expect(cache.requests[id]?.revision.state == .answered)
         }
-        #expect(reader.loadSummaries()[other.identity.requestId.stringValue] == summary)
         let saved = try service.drafts.load(other.identity.requestId, revision: 1)
         #expect(saved?.draft.generalNote == "keep")
     }

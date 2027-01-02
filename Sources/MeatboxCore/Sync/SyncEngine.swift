@@ -49,15 +49,15 @@ public actor SyncEngine {
         file = url
         let loaded = try account.coordinated {
             var loaded = try account.loadInbox(at: url) ?? InboxCache()
+            do {
+                try FileManager.default.removeItem(at: account.summariesFile)
+            } catch CocoaError.fileNoSuchFile {}
             let settled = settleOutgoing ? store
                 .settleUnlocked(loaded.pendingAskBackSettlements) : []
             loaded.pendingAskBackSettlements.removeAll(where: settled.contains)
             let original = loaded.tokenHash
             if let expected = transport.tokenHash, original != expected {
                 loaded.rescope(to: expected)
-                do {
-                    try FileManager.default.removeItem(at: account.summariesFile)
-                } catch CocoaError.fileNoSuchFile {}
             }
             if original != loaded.tokenHash || !settled.isEmpty {
                 try account.write(loaded, to: url)
@@ -70,6 +70,14 @@ public actor SyncEngine {
 
     public func current() throws -> (InboxCache, SyncFreshness) {
         try account.access { (cache, freshness) }
+    }
+
+    func diskCache() throws -> InboxCache? {
+        guard let saved = try account.loadInbox(at: file) else { return nil }
+        guard saved.tokenHash == cache.tokenHash,
+              transport.tokenHash == nil || transport.tokenHash == saved.tokenHash
+        else { throw InboxError.wrongAccount }
+        return saved
     }
 
     public func reloadFromDisk() throws {
@@ -278,8 +286,6 @@ extension SyncEngine {
             } while outgoing && cache.journal.contains(where: { !awaitsMac($0) })
             try account.coordinated {
                 cache = try diskCache() ?? cache
-                let rows = InboxOrdering.project(cache, freshness: .live)[.toAnswer]
-                try? account.pruneSummariesUnlocked(keeping: Set(rows.map(\.id)))
             }
             failure = nil
             freshness = .live

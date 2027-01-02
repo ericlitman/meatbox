@@ -14,24 +14,23 @@ private extension NotificationServiceResult {
 @MainActor
 struct NotificationServiceTests {
     private var noProbes: CardReadinessProbes {
-        CardReadinessProbes(prepareSummary: { _, _ in Issue.record("Unexpected summary") },
-                            prepareThumbnail: { _, _ in Issue.record("Unexpected thumbnail") })
+        CardReadinessProbes(prepareThumbnail: { _, _ in Issue.record("Unexpected thumbnail") })
     }
 
-    @Test func persistenceAndBothProbesPrecedeDelivery() async throws {
+    @Test func persistenceAndThumbnailProbePrecedeDelivery() async throws {
         let fixture = try ServiceFixture()
         let event = fixture.event
         let request = fixture.request
         let file = fixture.account.directory.appending(path: "inbox.json")
-        var prepared: Set<String> = []
+        var prepared = false
         let result = await fixture.process(event, probes: CardReadinessProbes(
-            prepareSummary: { id, _ in
+            prepareThumbnail: { id, _ in
                 let cache = try? fixture.account.load(InboxCache.self, at: file)
                 #expect(cache?.requests[id] == request)
-                prepared.insert("summary")
-            }, prepareThumbnail: { _, _ in prepared.insert("image") }
+                prepared = true
+            }
         ))
-        #expect(prepared == ["summary", "image"])
+        #expect(prepared)
         #expect(await fixture.transport.calls == ["snapshot", "changes"])
         let cache = try #require(try fixture.account.load(InboxCache.self, at: file))
         var policy = NotificationPolicyEngine()
@@ -119,7 +118,6 @@ struct NotificationServiceTests {
     @Test func switchingToAnotherAccountKeepsOriginalAlert() async throws {
         let fixture = try ServiceFixture()
         let result = await fixture.process(fixture.event, probes: CardReadinessProbes(
-            prepareSummary: { _, _ in },
             prepareThumbnail: { _, _ in try fixture.activateAnotherAccount() }
         ))
         #expect(result == .original)
@@ -143,7 +141,7 @@ struct NotificationServiceTests {
     func rechecksAccountAndDecisionAfterProbes(scenario: String) async throws {
         let fixture = try ServiceFixture()
         let result = await fixture.process(fixture.event, probes: CardReadinessProbes(
-            prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in
+            prepareThumbnail: { _, _ in
                 switch scenario {
                 case "switch": try fixture.storage.saveAccounts([])
                 case "revoke": fixture.credentials.setToken(nil, for: fixture.event.accountId)

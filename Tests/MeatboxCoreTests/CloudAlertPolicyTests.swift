@@ -94,7 +94,7 @@ struct CloudAlertPolicyTests {
             for: request, in: cache, account: account, since: .distantPast,
             now: request.revision.updatedAt.date
         ))
-        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let probes = CardReadinessProbes(prepareThumbnail: { _, _ in })
         let app = try SyncEngine(account: fixture.account, transport: fixture.transport)
         let harness = try ControllerHarness()
         switch scenario {
@@ -117,7 +117,7 @@ struct CloudAlertPolicyTests {
 
     @Test @MainActor func followsThePhonesSoundChoiceWithoutReadingTheQuestion() throws {
         let fixture = try ServiceFixture()
-        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let probes = CardReadinessProbes(prepareThumbnail: { _, _ in })
         let processor = fixture.processor(probes)
         #expect(!processor.silences(nil))
         try fixture.storage.silenceAlerts(true)
@@ -148,7 +148,7 @@ struct CloudAlertPolicyTests {
     func cloudAlertExpirationKeepsFallbackSoundChoice(silent: Bool) async throws {
         let fixture = try ServiceFixture()
         try fixture.storage.silenceAlerts(silent)
-        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let probes = CardReadinessProbes(prepareThumbnail: { _, _ in })
         let processor = fixture.processor(probes)
         let (started, markStarted) = AsyncStream<Void>.makeStream()
         let result = await withCheckedContinuation { continuation in
@@ -175,7 +175,7 @@ struct CloudAlertPolicyTests {
 
     @Test @MainActor func deletedCloudAlertSilencesAndReplacesBody() async throws {
         let fixture = try ServiceFixture()
-        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let probes = CardReadinessProbes(prepareThumbnail: { _, _ in })
         let processor = fixture.processor(probes)
         let result = await withCheckedContinuation { continuation in
             let delivery = NotificationServiceDelivery { continuation.resume(returning: $0) }

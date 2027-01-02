@@ -16,9 +16,7 @@
         public var filter = InboxFilter()
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
-        public let persistSummaries: Bool
         public let attachments: AttachmentStore?
-        public private(set) var savedSummaries: [String: CachedSummary]
         private var active = true
         private var deadlineTask: Task<Void, Never>?
         private var earlyBriefs: Task<Void, Never>?
@@ -34,13 +32,9 @@
             }
         }
 
-        public init(
-            engine: SyncEngine, persistSummaries: Bool = true, attachments: AttachmentStore? = nil
-        ) {
+        public init(engine: SyncEngine, attachments: AttachmentStore? = nil) {
             self.engine = engine
-            self.persistSummaries = persistSummaries
             self.attachments = attachments
-            savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
             engine.drafts.observe(self)
             Task { [weak self] in
                 await engine.draftSync?.setUpdateHandler { [weak self] update in
@@ -139,7 +133,6 @@
             let snapshot = await engine.draftSync?.failureSnapshot()
             guard active else { throw CancellationError() }
             cache = state.cache
-            savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
             scheduleDeadline()
             freshness = state.freshness
             failure = state.failure

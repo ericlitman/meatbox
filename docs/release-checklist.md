@@ -19,8 +19,12 @@ Keep it to these five. An item that has found nothing for ten releases is a cand
 - Use a throwaway server, a disposable Mac account and synthetic cards. Never use a real account.
 - Before you open a signed app on the Mac, follow
   [Open a signed app](#open-a-signed-app) every time.
-- Do not ask the owner. Never pause a release to ask the owner to restart a host, waive an item or
-  unblock a check. The agent that runs the release fixes real defects and decides the rest.
+- Once a release is authorized, carry it through without asking the owner for another go-ahead.
+  After an interruption, compaction or status check, read the current release state, report progress
+  when asked and continue the remaining authorized checks. Never pause a release to ask the owner
+  to restart a host, waive an item or unblock a check; the agent that runs the release fixes real
+  defects and decides the rest. Ask the owner only for a decision that genuinely belongs to the
+  owner, such as an unresolved scope choice or accepting a material risk.
 - When an item cannot run — including a host fault the agent cannot clear without the owner (for
   example, a minimal control app also shows no Accessibility windows on `<test-host>`) — record
   `skipped` with a one-line public-safe reason and ship. When a failure does not matter to users,

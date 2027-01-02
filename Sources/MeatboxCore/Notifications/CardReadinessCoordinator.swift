@@ -2,15 +2,12 @@ import Foundation
 
 public struct CardReadinessProbes: Sendable {
     public typealias Probe = @MainActor @Sendable (RequestId, InboxStore) async -> Void
-    let prepareSummary: Probe
     let prepareThumbnail: Probe
 
     public init(
-        prepareSummary: @escaping Probe,
         prepareThumbnail: @escaping @MainActor @Sendable (RequestId, InboxStore) async throws
             -> Void
     ) {
-        self.prepareSummary = prepareSummary
         self.prepareThumbnail = { id, store in
             while !Task.isCancelled {
                 do {
@@ -33,8 +30,7 @@ public final class CardReadinessCoordinator {
     private let deadline: Duration
 
     public init(
-        probes: CardReadinessProbes = .init(prepareSummary: { _, _ in },
-                                            prepareThumbnail: { _, _ in }),
+        probes: CardReadinessProbes = .init(prepareThumbnail: { _, _ in }),
         deadline: Duration = .seconds(8)
     ) {
         self.probes = probes
@@ -52,19 +48,16 @@ public final class CardReadinessCoordinator {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 wait.continuation = continuation
-                wait.tasks = [probes.prepareSummary, probes.prepareThumbnail].map { probe in
+                wait.tasks = [
                     Task {
-                        await probe(event.requestId, store)
-                        wait.completed += 1
-                        if wait.completed == 2 {
-                            wait.finish(.ready)
-                        }
-                    }
-                }
-                wait.tasks.append(Task {
-                    do { try await Task.sleep(until: limit) } catch { return }
-                    wait.finish(.timedOut)
-                })
+                        await probes.prepareThumbnail(event.requestId, store)
+                        wait.finish(.ready)
+                    },
+                    Task {
+                        do { try await Task.sleep(until: limit) } catch { return }
+                        wait.finish(.timedOut)
+                    },
+                ]
             }
         } onCancel: {
             Task { @MainActor in wait.finish(.notEligible) }
@@ -74,7 +67,6 @@ public final class CardReadinessCoordinator {
     @MainActor
     private final class Wait {
         var tasks: [Task<Void, Never>] = []
-        var completed = 0
         var continuation: CheckedContinuation<CardReadinessResult, Never>?
 
         func finish(_ result: CardReadinessResult) {
