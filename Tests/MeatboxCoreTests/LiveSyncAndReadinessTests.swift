@@ -41,14 +41,11 @@ private extension ControllerHarness {
 
 @Suite(.timeLimit(.minutes(1))) @MainActor
 struct LiveSyncAndReadinessTests {
-    @Test(arguments: [true, false])
-    func publicationWaitsForBothProbes(summaryFirst: Bool) async throws {
+    @Test func publicationWaitsForThumbnailProbe() async throws {
         let harness = try ControllerHarness()
         let transport = LiveTransport()
-        let summary = Probe()
         let thumbnail = Probe()
         let readiness = CardReadinessCoordinator(probes: .init(
-            prepareSummary: { _, _ in await summary.hold() },
             prepareThumbnail: { _, _ in await thumbnail.hold() }
         ))
         let client = try harness.observing(readiness)
@@ -61,17 +58,16 @@ struct LiveSyncAndReadinessTests {
         await harness.server.publish(harness.request, seq: 2)
         transport.onHandled = { #expect(harness.center.alerts.map(\.event) == [event]) }
         try transport.publications.continuation.yield([publication(event, remaining: 20000)])
-        try await waitUntil("both probes to start") {
-            summary.continuation != nil && thumbnail.continuation != nil
+        try await waitUntil("the thumbnail probe to start") {
+            thumbnail.continuation != nil
         }
         #expect(harness.store.cache.cursor == 2)
-        let first = summaryFirst ? summary : thumbnail
-        first.release()
-        try await waitUntil("the first probe to finish") { first.finished }
         #expect(transport.acknowledgements.isEmpty)
         #expect(harness.center.alerts.isEmpty)
-        (summaryFirst ? thumbnail : summary).release()
+        let released = ContinuousClock.now
+        thumbnail.release()
         try await transport.waitForHandled(1)
+        #expect(released.duration(to: .now) < .seconds(4))
         #expect(transport.acknowledgements == [2])
         #expect(harness.center.alerts.map(\.event) == [event])
         #expect(await !client.receiveForegroundPush(event, title: "Atelier", body: "new"))
@@ -109,11 +105,11 @@ struct LiveSyncAndReadinessTests {
         let first = harness.request
         let second = try altered(first, field: "identity", key: "requestId", value: .string("new"))
         let client = try harness.observing(CardReadinessCoordinator(probes: .init(
-            prepareSummary: { id, _ in
+            prepareThumbnail: { id, _ in
                 if id == first.identity.requestId {
                     await probe.hold()
                 }
-            }, prepareThumbnail: { _, _ in }
+            }
         )))
         let session = harness.session(transport, client: client)
         session.start()
@@ -254,7 +250,6 @@ extension LiveSyncAndReadinessTests {
         try await harness.store.refresh()
         var attempts = 0
         let readiness = CardReadinessCoordinator(probes: .init(
-            prepareSummary: { _, _ in },
             prepareThumbnail: { _, _ in
                 attempts += 1
                 if attempts == 1 {
@@ -325,7 +320,7 @@ extension LiveSyncAndReadinessTests {
         let harness = try ControllerHarness()
         let probe = Probe()
         let readiness = CardReadinessCoordinator(probes: .init(
-            prepareSummary: { _, _ in await probe.hold() }, prepareThumbnail: { _, _ in }
+            prepareThumbnail: { _, _ in await probe.hold() }
         ), deadline: .milliseconds(10))
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         let account = event.accountId
@@ -345,7 +340,7 @@ extension LiveSyncAndReadinessTests {
         let harness = try ControllerHarness()
         let probe = Probe()
         let client = try harness.observing(CardReadinessCoordinator(probes: .init(
-            prepareSummary: { _, _ in await probe.hold() }, prepareThumbnail: { _, _ in }
+            prepareThumbnail: { _, _ in await probe.hold() }
         )))
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         let receiving = Task {

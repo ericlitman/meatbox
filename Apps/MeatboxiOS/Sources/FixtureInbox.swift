@@ -39,8 +39,7 @@ actor FixtureInbox: InboxTransport {
         let directory = root ?? URL.cachesDirectory.appending(path: "preview")
             .appending(component: source.lastPathComponent)
         let account = AccountDirectory(root: directory, accountId: accountId)
-        return try InboxStore(engine: SyncEngine(account: account, transport: self),
-                              persistSummaries: false)
+        return try InboxStore(engine: SyncEngine(account: account, transport: self))
     }
 
     func snapshot() throws -> SyncSnapshot {

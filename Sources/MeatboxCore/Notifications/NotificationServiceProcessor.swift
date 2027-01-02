@@ -257,7 +257,7 @@ public struct NotificationServiceProcessor {
         let files = try (client as? HTTPInboxTransport).map {
             try AttachmentStore(transport: $0, byteLimit: .max, isolatedPartials: true)
         }
-        return CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { id, store in
+        return CardReadinessProbes(prepareThumbnail: { id, store in
             guard let files,
                   let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
                   let media = row.thumbnailMedia(in: try? store.request(for: row)),

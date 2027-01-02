@@ -71,50 +71,6 @@ struct LockFreeReadTests {
         engine.drafts.close()
         await #expect(throws: CancellationError.self) { try await engine.reloadFromDisk() }
     }
-
-    @Test(arguments: ["stillValid", "removed", "changedRevision", "changedToken"])
-    func saveSummaryValidatesOutsideFlockAndRevalidatesOnMutation(scenario: String) async throws {
-        let root = testDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let requests = try mixedRequests()
-        let (first, second) = (requests[1], requests[0])
-        let firstId = first.identity.requestId
-        let owner = first.authority.recipientId
-        let account = AccountDirectory(root: root, accountId: owner)
-        let server = ReplayTransport(snapshot([first, second]), drops: 0, token: "a")
-        let engine = try SyncEngine(account: account, transport: server)
-        try await engine.synchronize()
-
-        let inboxFile = account.directory.appending(component: "inbox.json")
-        let calls = OSAllocatedUnfairLock(initialState: 0)
-        let lockFreeDuringMatching = OSAllocatedUnfairLock(initialState: false)
-        let summary = CachedSummary(key: Data([1, 2]), text: "Updated summary")
-
-        let saved = await engine.saveSummary(summary, for: firstId) { _, request in
-            let count = calls.withLock { current -> Int in
-                current += 1
-                return current
-            }
-            if count == 1 {
-                lockFreeDuringMatching.withLock { $0 = isFlockFree(at: account.lockFile) }
-                mutateInbox(
-                    at: inboxFile, account: account, first: first, second: second,
-                    scenario: scenario
-                )
-            }
-            return request.revision.revision == 1
-        }
-
-        #expect(lockFreeDuringMatching.withLock { $0 })
-        if scenario == "stillValid" {
-            #expect(saved)
-            #expect(calls.withLock { $0 } == 2)
-            #expect(account.loadSummaries() == [firstId.stringValue: summary])
-        } else {
-            #expect(!saved)
-            #expect(account.loadSummaries().isEmpty)
-        }
-    }
 }
 
 private func withHeldFlock(at lockFile: URL, _ body: () throws -> Void) throws {
@@ -148,42 +104,4 @@ private func exerciseConcurrentDraftReads(
     }
     stop.withLock { $0 = true }
     #expect(writerDone.wait(timeout: .now() + 2) == .success)
-}
-
-private func isFlockFree(at lockFile: URL) -> Bool {
-    let descriptor = open(lockFile.path, O_RDWR | O_CLOEXEC)
-    guard descriptor >= 0 else { return false }
-    defer { close(descriptor) }
-    let acquired = flock(descriptor, LOCK_EX | LOCK_NB) == 0
-    if acquired {
-        flock(descriptor, LOCK_UN)
-    }
-    return acquired
-}
-
-private func mutateInbox(
-    at inboxFile: URL,
-    account: AccountDirectory,
-    first: DecisionRequest,
-    second: DecisionRequest,
-    scenario: String
-) {
-    guard var disk = try? account.load(InboxCache.self, at: inboxFile) else { return }
-    let owner = first.authority.recipientId
-    switch scenario {
-    case "stillValid":
-        try? disk.reset(snapshot([first], cursor: 2), account: owner)
-    case "removed":
-        try? disk.reset(snapshot([second], cursor: 2), account: owner)
-    case "changedRevision":
-        let revised = try? altered(first, field: "revision", key: "revision", value: .number(2))
-        if let revised {
-            try? disk.reset(snapshot([revised, second], cursor: 2), account: owner)
-        }
-    case "changedToken":
-        disk.rescope(to: "other-token")
-    default:
-        break
-    }
-    try? account.write(disk, to: inboxFile)
 }

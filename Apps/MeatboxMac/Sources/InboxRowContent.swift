@@ -3,7 +3,7 @@ import SwiftUI
 
 extension CardReadinessProbes {
     @MainActor static func app(attachments: AttachmentStore?) -> Self {
-        Self(prepareSummary: { _, _ in }, prepareThumbnail: { id, store in
+        Self(prepareThumbnail: { id, store in
             guard let files = attachments,
                   let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
                   let request = try? store.request(for: row),
