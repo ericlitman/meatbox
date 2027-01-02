@@ -19,8 +19,22 @@ Keep it to these five. An item that has found nothing for ten releases is a cand
 - Use a throwaway server, a disposable Mac account and synthetic cards. Never use a real account.
 - Before you open a signed app on the Mac, follow
   [Open a signed app](#open-a-signed-app) every time.
-- Do not ask the owner. Never pause a release to ask the owner to restart a host, waive an item or
-  unblock a check. The agent that runs the release fixes real defects and decides the rest.
+- Do not ask the owner for routine release work. Never pause a release to ask the owner to restart a
+  host, waive an item, unblock a check or give another go-ahead. The agent that runs the release
+  fixes real defects under [After a failure](#after-a-failure) and decides the rest. Ask the owner
+  only for genuine owner decisions outside the authorized release scope, such as changing what ships
+  or accepting a material risk; prior release authorization does not settle those choices.
+- An already-authorized release stays authorized across interruptions, context compactions and
+  status checks. When returning mid-release, recheck live evidence — the active candidate tag and
+  commit, its `release/*` statuses and the release issue — to see what is recorded, already finished
+  or still remaining, instead of trusting a stale handoff or an earlier candidate's results. If the
+  owner asks for progress (for example, `catch up`), report the active candidate's current state,
+  distinguishing its results from earlier candidates'. Unless the owner explicitly instructs you to
+  pause or a genuine owner decision is pending, proceed with the remaining authorized checks and
+  ship without asking for another go-ahead or waiting for a reply, whether or not the owner asked
+  for status. Resuming keeps every other rule in this checklist — throwaway data,
+  [Open a signed app](#open-a-signed-app), host-fault `skipped`, nonmaterial `fail-ship`,
+  [After a failure](#after-a-failure) and [Refusal and recovery](#refusal-and-recovery) — in effect.
 - When an item cannot run — including a host fault the agent cannot clear without the owner (for
   example, a minimal control app also shows no Accessibility windows on `<test-host>`) — record
   `skipped` with a one-line public-safe reason and ship. When a failure does not matter to users,
